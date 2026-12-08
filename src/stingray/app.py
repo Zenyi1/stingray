@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 async def run(cfg: Config, duration_s: float | None = None) -> None:
     store = Store(cfg.db_path)
     store.ensure_accounts(cfg.paper.starting_cash)
+    if cfg.leaders and (n := store.seed_leaders(cfg.leaders)):
+        log.info("following %d leaders from config", n)
     if not store.enabled_leader_addresses():
         log.warning("no enabled leaders: add some with `stingray leaders scan --save N` "
                     "or `stingray leaders add <address>`; waiting for leaders…")

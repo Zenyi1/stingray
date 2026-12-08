@@ -66,3 +66,12 @@ def test_failed_transaction_rolls_back(store):
     with pytest.raises(ValueError):
         store.apply_sell("paper", L, TOK, shares=1, gross_usd=1.0, fee_usd=0.0)
     assert store.cash("paper") == 1000.0
+
+
+def test_seed_leaders_adds_once_and_respects_removal(store):
+    a, b = "0x" + "a" * 40, "0x" + "B" * 40
+    assert store.seed_leaders([a, b]) == 2
+    assert store.enabled_leader_addresses() == {a, b.lower()}
+    store.remove_leader(a)
+    assert store.seed_leaders([a, b]) == 0  # a stays removed after a restart
+    assert store.enabled_leader_addresses() == {b.lower()}

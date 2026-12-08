@@ -228,6 +228,27 @@ class Store:
             ),
         )
 
+    def seed_leaders(self, addresses: list[str]) -> int:
+        """Follow these wallets once. Never touches leaders already known."""
+        if self.get_meta("leaders_seeded") is not None:
+            seeded = set(self.get_meta("leaders_seeded", "").split(","))
+        else:
+            seeded = set()
+        added = 0
+        for address in addresses:
+            a = address.lower()
+            if a in seeded:
+                continue
+            cur = self.conn.execute(
+                "INSERT OR IGNORE INTO leaders(address, enabled, added_at, notes) "
+                "VALUES(?, 1, ?, 'config')",
+                (a, time.time()),
+            )
+            added += cur.rowcount
+            seeded.add(a)
+        self.set_meta("leaders_seeded", ",".join(sorted(seeded - {""})))
+        return added
+
     def remove_leader(self, address: str) -> bool:
         cur = self.conn.execute("DELETE FROM leaders WHERE address = ?", (address.lower(),))
         return cur.rowcount > 0

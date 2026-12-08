@@ -23,3 +23,13 @@ def test_env_overrides(tmp_path, monkeypatch):
     monkeypatch.setenv("STINGRAY_DB", "/data/x.db")
     monkeypatch.chdir(tmp_path)
     assert load_config().db_path == "/data/x.db"
+
+
+def test_leaders_from_env(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    a, b = "0x" + "1" * 40, "0x" + "2" * 40
+    monkeypatch.setenv("STINGRAY_LEADERS", f"{a}, {b}")
+    assert load_config().leaders == [a, b]
+    monkeypatch.setenv("STINGRAY_LEADERS", "not-an-address")
+    with pytest.raises(ValueError):
+        load_config()

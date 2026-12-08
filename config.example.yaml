@@ -6,6 +6,10 @@ db_path: data/stingray.db
 log_level: INFO
 maintenance_interval_s: 120 # settle resolved markets / refresh marks
 
+# Wallets to follow from the first start (also: STINGRAY_LEADERS="0x..,0x..").
+# Each is added once; `stingray leaders disable/remove` afterwards is respected.
+leaders: []
+
 chain:
   # Free public Polygon node. Fine for paper trading; use a paid provider
   # (Alchemy, QuickNode, ...) before real money for reliability.

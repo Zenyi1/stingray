@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,9 @@ class ScanConfig:
 class Config:
     db_path: str = "data/stingray.db"
     log_level: str = "INFO"
+    # Wallets to follow from the first start, so a fresh deployment needs no
+    # shell access. Added once if missing; later `leaders disable/remove` sticks.
+    leaders: list[str] = field(default_factory=list)
     # How often to check resolutions and refresh mid-prices for open positions.
     maintenance_interval_s: float = 120.0
     chain: ChainConfig = field(default_factory=ChainConfig)
@@ -124,6 +128,12 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
         cfg.chain.rpc_ws = v
     if v := os.environ.get("STINGRAY_LOG_LEVEL"):
         cfg.log_level = v
+    if v := os.environ.get("STINGRAY_LEADERS"):
+        cfg.leaders = [a.strip() for a in v.replace(",", " ").split() if a.strip()]
+
+    bad = [a for a in cfg.leaders if not re.fullmatch(r"0x[0-9a-fA-F]{40}", a)]
+    if bad:
+        raise ValueError(f"leaders must be 0x wallet addresses, got: {bad}")
 
     if cfg.paper.sizing_mode not in ("fixed", "proportional"):
         raise ValueError("paper.sizing_mode must be 'fixed' or 'proportional'")
