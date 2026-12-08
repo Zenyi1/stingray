@@ -38,7 +38,7 @@ def test_updown_share_and_median():
 def test_filters_pass_a_conviction_trader():
     s = WalletScore(wallet="0x1", name=None, rank=1, pnl=50_000, volume=1e6,
                     trades_per_day=10, sample_markets=40, median_trade_usd=200,
-                    pnl_concentration=0.2)
+                    pnl_concentration=0.2, days_since_last_trade=1)
     apply_filters(s, ScanConfig())
     assert s.passed and s.reasons == []
 
@@ -51,3 +51,10 @@ def test_filters_reject_market_maker():
     assert not s.passed
     assert any("bot-like" in r for r in s.reasons)
     assert any("both sides" in r for r in s.reasons)
+
+
+def test_filters_reject_dormant_wallet():
+    s = WalletScore(wallet="0x1", name=None, rank=1, pnl=5e6, volume=1e7, trades_per_day=2,
+                    sample_markets=40, median_trade_usd=5000, days_since_last_trade=200)
+    apply_filters(s, ScanConfig())
+    assert s.reasons == ["inactive (200d)"]

@@ -44,4 +44,5 @@ scan:
   max_delayed_share: 0.5
   max_pnl_concentration: 0.5
   min_median_trade_usd: 10
+  max_days_inactive: 14
   short_hold_seconds: 3600

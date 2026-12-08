@@ -76,6 +76,8 @@ class ScanConfig:
     max_delayed_share: float = 0.5
     max_pnl_concentration: float = 0.5
     min_median_trade_usd: float = 10.0
+    # Skip wallets that have gone quiet (e.g. all-time winners who stopped trading).
+    max_days_inactive: float = 14.0
     short_hold_seconds: int = 3600
 
 

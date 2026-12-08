@@ -56,6 +56,7 @@ class WalletScore:
     updown_share: float = 0.0
     delayed_share: float | None = None
     median_trade_usd: float = 0.0
+    days_since_last_trade: float | None = None
     pnl_concentration: float | None = None
     edge_per_volume: float = 0.0
     passed: bool = False
@@ -114,6 +115,9 @@ def apply_filters(s: WalletScore, cfg: ScanConfig) -> None:
         r.append("no profit")
     if s.trades_per_day is not None and s.trades_per_day > cfg.max_trades_per_day:
         r.append(f"bot-like: {s.trades_per_day:.0f} trades/day")
+    if s.days_since_last_trade is None or s.days_since_last_trade > cfg.max_days_inactive:
+        idle = "no trades" if s.days_since_last_trade is None else f"{s.days_since_last_trade:.0f}d"
+        r.append(f"inactive ({idle})")
     if s.sample_markets < cfg.min_markets:
         r.append(f"few markets ({s.sample_markets})")
     if s.two_sided_share > cfg.max_two_sided_share:
@@ -171,6 +175,8 @@ async def score_wallet(client: AsyncPublicClient, entry: Any, cfg: ScanConfig) -
 
     trades = await _fetch_trades(client, s.wallet, start, cfg.trades_per_wallet)
     s.sample_trades = len(trades)
+    if trades:
+        s.days_since_last_trade = (time.time() - max(t.ts for t in trades)) / 86400
     for k, v in analyse_trades(trades, cfg.short_hold_seconds).items():
         setattr(s, k, v)
 
