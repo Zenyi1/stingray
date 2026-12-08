@@ -13,7 +13,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from importlib import resources
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -26,6 +26,11 @@ from .store import EPS, Store
 log = logging.getLogger(__name__)
 
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+# The Astryx UI in web/ builds into this folder (npm run build).
+STATIC = Path(__file__).parent / "static"
+NOT_BUILT = """<!doctype html><title>stingray</title>
+<h1>stingray</h1><p>The web UI hasn't been built yet. Run <code>npm ci && npm run build</code>
+in the <code>web/</code> folder, then reload. The JSON API is available under <code>/api</code>.</p>"""
 BOARD_TTL_S = 300
 
 
@@ -79,6 +84,8 @@ class WebApp:
     def build(self) -> web.Application:
         middlewares = [_auth_middleware(self.cfg.ui.password)] if self.cfg.ui.password else []
         app = web.Application(middlewares=middlewares)
+        if (STATIC / "assets").is_dir():
+            app.router.add_static("/assets", STATIC / "assets")
         app.add_routes([
             web.get("/", self.index),
             web.get("/api/leaderboard", self.leaderboard),
@@ -150,7 +157,8 @@ class WebApp:
     # ------------------------------------------------------------ pages / API
 
     async def index(self, request: web.Request) -> web.Response:
-        html = resources.files("stingray").joinpath("static/index.html").read_text()
+        page = STATIC / "index.html"
+        html = page.read_text() if page.is_file() else NOT_BUILT
         return web.Response(text=html, content_type="text/html")
 
     async def leaderboard(self, request: web.Request) -> web.Response:

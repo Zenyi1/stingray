@@ -7,3 +7,8 @@ data/
 *.db-*
 config.yaml
 .env
+
+# Built web UI (npm run build in web/)
+src/stingray/static/
+web/node_modules/
+web/dist/
