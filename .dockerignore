@@ -7,3 +7,6 @@ data
 *.db-*
 config.yaml
 tests
+web/node_modules
+web/dist
+src/stingray/static

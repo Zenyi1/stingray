@@ -1,3 +1,13 @@
+# --- Build the Astryx web UI (web/) into static files ---
+FROM node:22-slim AS web
+WORKDIR /build/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+# vite.config.ts writes to ../src/stingray/static, i.e. /build/src/stingray/static
+RUN npm run build
+
+# --- The bot ---
 FROM python:3.13-slim
 
 RUN pip install --no-cache-dir "uv>=0.11,<0.12"
@@ -12,6 +22,7 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
+COPY --from=web /build/src/stingray/static ./src/stingray/static
 RUN uv sync --frozen --no-dev
 
 ENV PATH="/app/.venv/bin:$PATH" \
