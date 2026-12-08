@@ -1,0 +1,47 @@
+# Copy to config.yaml and edit. Every key is optional; these are the defaults.
+# Environment overrides: STINGRAY_DB, STINGRAY_RPC_HTTP, STINGRAY_RPC_WS,
+# STINGRAY_LOG_LEVEL, STINGRAY_CONFIG (path to this file).
+
+db_path: data/stingray.db
+log_level: INFO
+maintenance_interval_s: 120 # settle resolved markets / refresh marks
+
+chain:
+  # Free public Polygon node. Fine for paper trading; use a paid provider
+  # (Alchemy, QuickNode, ...) before real money for reliability.
+  rpc_http: https://polygon-bor-rpc.publicnode.com
+  rpc_ws: wss://polygon-bor-rpc.publicnode.com
+  poll_interval_s: 2.0
+  max_block_range: 500
+  aggregate_window_ms: 150
+
+paper:
+  starting_cash: 1000.0 # applied when the database is first created
+  sizing_mode: fixed # fixed | proportional
+  fixed_usd: 20.0
+  proportional_ratio: 0.01 # copy 1% of the leader's dollar size
+  max_slippage: 0.02 # buys: pay at most leader price + 2c
+  max_sell_slippage: 0.05 # exits: accept down to leader price - 5c
+  max_usd_per_market: 100.0
+  max_buys_per_leader_per_day: 5
+  min_leader_trade_usd: 10.0
+  exec_latency_ms: 250
+  skip_delayed_markets: true
+  copy_sells: true
+  min_price: 0.03
+  max_price: 0.97
+  max_trade_age_s: 60
+
+scan:
+  window: month # day | week | month | all
+  top: 50
+  trades_per_wallet: 1000
+  min_markets: 10
+  max_trades_per_day: 150
+  max_two_sided_share: 0.3
+  max_short_hold_share: 0.5
+  max_updown_share: 0.3
+  max_delayed_share: 0.5
+  max_pnl_concentration: 0.5
+  min_median_trade_usd: 10
+  short_hold_seconds: 3600
