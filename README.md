@@ -1,16 +1,17 @@
 # stingray
 
-Paper copy-trading for [Polymarket](https://polymarket.com). It finds wallets
-worth copying, watches their trades on-chain within about a second, and simulates
-copying each one against the live order book. No money, keys or API keys are
-needed.
+Paper copy-trading for [Polymarket](https://polymarket.com). Browse the
+leaderboard in a web UI where every wallet is labelled (copyable, market maker,
+bot, scalper, ...), follow anyone you choose, and the bot watches their trades
+on-chain within about a second and simulates copying each one against the live
+order book. No money, keys or API keys are needed.
 
 ## How it works
 
 ```
- Polymarket leaderboard ──► leaders scan ──► leaders table (SQLite)
-                                                   │
- Polygon (OrderFilled events) ──websocket + poll──►│ chain watcher ──► leader trade
+ Polymarket leaderboard ──► labels ──► web UI: you pick ──► followed wallets
+                                                                     │
+ Polygon (OrderFilled events) ──websocket + poll──► chain watcher ──► leader trade
                                                    ▼
                       ┌──────────── paper engine ────────────┐
                       │ shadow: fill at the leader's price   │
@@ -74,22 +75,14 @@ uv sync
 ```
 
 ```bash
-uv run stingray init
-```
-
-```bash
-uv run stingray leaders scan --window month --top 100 --save 5
-```
-
-```bash
 uv run stingray run
 ```
 
-Then, from another terminal, at any time:
-
-```bash
-uv run stingray report
-```
+Open http://127.0.0.1:8080. The **Leaderboard** tab labels the top 100 wallets
+(the first analysis takes ~3 minutes), and you can paste any wallet address to
+analyse it. Click **Follow** on whoever you want. **Following** shows per-wallet
+results, and **Results** shows overall paper PnL, speed and slippage. The same
+results are available in the terminal with `uv run stingray report`.
 
 To use non-default settings, copy `config.example.yaml` to `config.yaml` and
 edit it. Every key is documented there.
@@ -98,27 +91,35 @@ edit it. Every key is documented there.
 
 | Command | What it does |
 |---|---|
-| `stingray init` | Create the database and the two $1,000 paper accounts |
-| `stingray leaders scan [--window W] [--top N] [--save K]` | Score leaderboard wallets and follow the best K that pass |
+| `stingray run [--duration S]` | Run the bot and the web UI. Restarts resume from the last processed block |
+| `stingray init` | Create the database and the two $1,000 paper accounts (`run` also does this) |
+| `stingray leaders scan [--window W] [--top N] [--save K]` | Label leaderboard wallets in the terminal; optionally follow the best K copyable ones |
 | `stingray leaders list` / `add ADDR [--label L]` / `remove` / `enable` / `disable` | Manage followed wallets. Changes are picked up by a running bot within 30 s |
-| `stingray run [--duration S]` | Run the bot. Restarts resume from the last processed block |
 | `stingray report [--json]` | PnL per book and leader, latency, slippage, skip reasons, open positions |
 
-## Choosing leaders
+## Wallet labels
 
-Most top earners can't be copied. `leaders scan` rejects wallets that are:
+You can follow anyone; the labels are advice. Each wallet gets a verdict and the
+reasons behind it:
 
-- **Bots / market makers:** too many trades a day, or buying both sides of a
-  market. They earn the spread and liquidity rewards; a copier pays the spread.
-- **Scalpers:** most exits within an hour, so the edge is gone after a few
-  seconds of delay.
-- **Short-term crypto up/down traders, or mostly live sports:** speed-driven,
-  or markets that hold taker orders for seconds.
-- **One-bet wonders:** a single position is most of the profit.
-- **Tiny traders:** median trade under $10.
+| Verdict | Label | Why it matters for a copier |
+|---|---|---|
+| Avoid | **Market maker** | Buys both sides of markets, or earns a large share of income from liquidity rewards and maker rebates. It earns the spread; you pay it. |
+| Avoid | **High-frequency bot** | Over 150 trades a day. Its edge per trade is smaller than your slippage and fees. |
+| Avoid | **Short-term crypto bot** | Mostly 5–15 minute crypto up/down markets, where speed is the edge. |
+| Avoid | **Scalper** | Most exits within an hour of buying, so the move is over before you copy it. |
+| Avoid | **Inactive** / **Not profitable** | No trades in 14 days, or no profit in the chosen period. |
+| Caution | **Sports bettor** | Mostly sports. In-game markets delay orders and the bot skips those. |
+| Caution | **One big bet** / **Few markets** / **Small trades** | Thin or lumpy track record. |
+| Copyable | | None of the above. Its edge should survive a ~2 s copy delay. |
 
-In a scan of the monthly top 40, only 2 wallets passed. Scan wider (`--top 100`,
-`--window week|all`) to find more, and let the paper results decide.
+Following an "avoid" wallet asks for confirmation first. Followed wallets are
+re-labelled daily, and the log warns if one turns "avoid". On the monthly top
+100 in December 2026, 2 wallets were copyable, 18 caution and 80 avoid.
+
+If you unfollow a wallet while holding positions copied from it, it moves to
+**exiting**: no new copies, but its sells are still mirrored until those
+positions close.
 
 ## Reading the report
 
@@ -136,8 +137,8 @@ In a scan of the monthly top 40, only 2 wallets passed. Scan wider (`--top 100`,
 ## Deploying (Fly.io)
 
 One always-on machine with a 1 GB volume for the SQLite file (roughly a few
-dollars a month). The bot creates its database on first start and follows the
-wallets listed in `STINGRAY_LEADERS` in `fly.toml`, so no shell step is needed.
+dollars a month). The web UI is served over HTTPS at `https://<app>.fly.dev`,
+behind a password: any username, your chosen password.
 
 Run these from the repository root, logged in with `fly auth login`:
 
@@ -150,28 +151,22 @@ fly volumes create stingray_data --size 1 --region iad --yes
 ```
 
 ```bash
+fly secrets set STINGRAY_UI_PASSWORD=<choose-a-password>
+```
+
+```bash
 fly deploy
 ```
 
 ```bash
-fly logs
+fly open
 ```
 
-Check results at any time:
-
-```bash
-fly ssh console -C "stingray report"
-```
-
-Change who you follow, either by editing `STINGRAY_LEADERS` and redeploying,
-or live (picked up within 30 s):
-
-```bash
-fly ssh console -C "stingray leaders scan --window all --top 100 --save 5"
-```
+Logs: `fly logs`. Terminal report: `fly ssh console -C "stingray report"`.
 
 Any small always-on Linux box works the same way: `docker build -t stingray .`
-and run it with a volume mounted at `/data`.
+and run it with a volume at `/data`, `STINGRAY_UI_HOST=0.0.0.0`,
+`STINGRAY_UI_PASSWORD` set and port 8080 published.
 
 ## Layout
 
@@ -181,7 +176,8 @@ src/stingray/
   markets.py  token → market metadata (fees, tick, min size, delays), resolutions, mids
   sim.py      order-book walk (fill-and-kill), fees per level
   paper.py    shadow/paper copy engine, risk limits, exits, settlement
-  leaders.py  leaderboard scan and copyability filters
+  leaders.py  wallet analysis and labels (market maker, bot, scalper, ...)
+  web.py      web UI API; static/index.html is the page
   report.py   results summary
   store.py    SQLite schema and ledger
   app.py      long-running service
