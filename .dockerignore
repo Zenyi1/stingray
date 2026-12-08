@@ -1,0 +1,9 @@
+.git
+.venv
+.pytest_cache
+__pycache__
+data
+*.db
+*.db-*
+config.yaml
+tests
