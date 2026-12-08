@@ -1,0 +1,29 @@
+[project]
+name = "stingray"
+version = "0.1.0"
+description = "Paper copy-trading bot for Polymarket"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "polymarket-client>=0.21.0",
+    "pyyaml>=6.0.4",
+    "websockets>=15.0.1",
+]
+
+[project.scripts]
+stingray = "stingray.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
