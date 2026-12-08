@@ -10,10 +10,12 @@ from polymarket import AsyncPublicClient
 
 from .chain import ChainWatcher, RpcClient
 from .config import Config
+from .leaders import Scanner
 from .markets import MarketCache
 from .models import LeaderTrade
 from .paper import PaperEngine
 from .store import Store
+from .web import WebApp, is_loopback
 
 log = logging.getLogger(__name__)
 
@@ -24,8 +26,8 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
     if cfg.leaders and (n := store.seed_leaders(cfg.leaders)):
         log.info("following %d leaders from config", n)
     if not store.enabled_leader_addresses():
-        log.warning("no enabled leaders: add some with `stingray leaders scan --save N` "
-                    "or `stingray leaders add <address>`; waiting for leaders…")
+        log.warning("not following anyone yet: pick wallets in the web UI, or use "
+                    "`stingray leaders add <address>`")
     rpc = RpcClient(cfg.chain.rpc_http)
     queue: asyncio.Queue[LeaderTrade] = asyncio.Queue()
     inflight: set[asyncio.Task[None]] = set()
@@ -34,6 +36,24 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
         markets = MarketCache(store, client)
         engine = PaperEngine(cfg.paper, store, markets, client)
         watcher = ChainWatcher(cfg.chain, store, rpc, queue.put_nowait)
+        scanner = Scanner(store, client, cfg.scan)
+        started = time.time()
+
+        def status() -> dict[str, object]:
+            st = watcher.stats
+            return dict(block=st.last_poll_block, ws_connected=st.ws_connected,
+                        watching=len(watcher.leaders), errors=st.errors,
+                        uptime_s=time.time() - started)
+
+        runner = None
+        if cfg.ui.enabled:
+            if not is_loopback(cfg.ui.host) and not cfg.ui.password:
+                log.error("web UI not started: host %s is reachable from outside, so set "
+                          "STINGRAY_UI_PASSWORD (or ui.password)", cfg.ui.host)
+            else:
+                web_app = WebApp(cfg, store, scanner, on_leaders_changed=watcher.refresh_leaders,
+                                 status=status)
+                runner = await web_app.start()
 
         async def consume() -> None:
             while True:
@@ -55,6 +75,25 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
                     log.exception("maintenance failed")
                 await asyncio.sleep(cfg.maintenance_interval_s)
 
+        async def relabel_followed() -> None:
+            """Keep followed wallets' labels fresh and warn when one turns bad."""
+            while True:
+                await asyncio.sleep(60)
+                max_age = cfg.ui.rescan_hours * 3600
+                for address in sorted(store.enabled_leader_addresses()):
+                    if scanner.is_fresh(address, "month", max_age):
+                        continue
+                    before = scanner.cached(address, "month")
+                    try:
+                        after = await scanner.score(address, "month")
+                    except Exception as exc:
+                        log.warning("could not relabel %s: %r", address, exc)
+                        continue
+                    if after.verdict == "avoid" and (before is None or before.verdict != "avoid"):
+                        log.warning("followed wallet %s is now labelled %s: %s", address,
+                                    after.label, "; ".join(after.reasons))
+                await asyncio.sleep(max_age)
+
         async def heartbeat() -> None:
             while True:
                 await asyncio.sleep(60)
@@ -72,8 +111,8 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
             asyncio.create_task(refresh_leaders(), name="leaders"),
             asyncio.create_task(upkeep(), name="upkeep"),
             asyncio.create_task(heartbeat(), name="heartbeat"),
+            asyncio.create_task(relabel_followed(), name="relabel"),
         ]
-        started = time.time()
         try:
             if duration_s is None:
                 await asyncio.gather(*tasks)
@@ -89,5 +128,7 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
             await asyncio.gather(*tasks, return_exceptions=True)
             if inflight:
                 await asyncio.wait(inflight, timeout=15)
+            if runner is not None:
+                await runner.cleanup()
             await rpc.close()
             store.close()
