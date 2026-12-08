@@ -8,16 +8,10 @@ primary_region = "iad"
 [env]
   STINGRAY_DB = "/data/stingray.db"
   STINGRAY_LOG_LEVEL = "INFO"
-  # Followed from the first start (no shell needed). These passed
-  # `stingray leaders scan` (month + all-time windows) on 2026-12-08.
-  STINGRAY_LEADERS = """
-    0x492442eab586f242b53bda933fd5de859c8a3782,
-    0xf705fa045201391d9632b7f3cde06a5e24453ca7,
-    0x5966db1fe50763c9e3c014d756369bad07e1f804,
-    0x44c1dfe43260c94ed4f1d00de2e1f80fb113ebc1,
-    0xed107a85a4585a381e48c7f7ca4144909e7dd2e5,
-    0xbaa2bcb5439e985ce4ccf815b4700027d1b92c73
-  """
+  # The web UI listens on all interfaces so Fly's proxy can reach it. It refuses
+  # to start without a password: fly secrets set STINGRAY_UI_PASSWORD=...
+  STINGRAY_UI_HOST = "0.0.0.0"
+  STINGRAY_UI_PORT = "8080"
   # To use a custom config, copy it onto the volume and uncomment:
   # STINGRAY_CONFIG = "/data/config.yaml"
 
@@ -26,8 +20,13 @@ primary_region = "iad"
   source = "stingray_data"
   destination = "/data"
 
-# No [http_service]: the bot serves nothing, and without a service Fly never
-# auto-stops the machine.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The bot must keep watching the chain even when nobody has the UI open.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
 
 [[vm]]
   size = "shared-cpu-1x"

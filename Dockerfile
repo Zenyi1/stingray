@@ -17,4 +17,5 @@ RUN uv sync --frozen --no-dev
 ENV PATH="/app/.venv/bin:$PATH" \
     STINGRAY_DB=/data/stingray.db
 
+EXPOSE 8080
 CMD ["stingray", "run"]
