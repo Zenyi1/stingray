@@ -286,7 +286,9 @@ async function loadResults() {
 async function loadStatus() {
   try {
     const s = await api("/api/status");
-    $("#status").textContent = s.block ? `block ${s.block} · stream ${s.ws_connected ? "live" : "reconnecting"} · watching ${s.watching}` : "";
+    const stream = !s.watching ? "not following anyone yet"
+      : `watching ${s.watching} wallet${s.watching > 1 ? "s" : ""} · stream ${s.ws_connected ? "live" : "reconnecting"}`;
+    $("#status").textContent = s.block ? `block ${s.block} · ${stream}` : "";
   } catch { $("#status").textContent = "offline"; }
 }
 
