@@ -8,6 +8,16 @@ primary_region = "iad"
 [env]
   STINGRAY_DB = "/data/stingray.db"
   STINGRAY_LOG_LEVEL = "INFO"
+  # Followed from the first start (no shell needed). These passed
+  # `stingray leaders scan` (month + all-time windows) on 2026-12-08.
+  STINGRAY_LEADERS = """
+    0x492442eab586f242b53bda933fd5de859c8a3782,
+    0xf705fa045201391d9632b7f3cde06a5e24453ca7,
+    0x5966db1fe50763c9e3c014d756369bad07e1f804,
+    0x44c1dfe43260c94ed4f1d00de2e1f80fb113ebc1,
+    0xed107a85a4585a381e48c7f7ca4144909e7dd2e5,
+    0xbaa2bcb5439e985ce4ccf815b4700027d1b92c73
+  """
   # To use a custom config, copy it onto the volume and uncomment:
   # STINGRAY_CONFIG = "/data/config.yaml"
 
