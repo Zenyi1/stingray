@@ -68,10 +68,15 @@ end to end.
 
 ## Quick start
 
-Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.13, [uv](https://docs.astral.sh/uv/) and Node 22 (for the
+web UI).
 
 ```bash
 uv sync
+```
+
+```bash
+npm --prefix web ci && npm --prefix web run build
 ```
 
 ```bash
@@ -96,6 +101,29 @@ edit it. Every key is documented there.
 | `stingray leaders scan [--window W] [--top N] [--save K]` | Label leaderboard wallets in the terminal; optionally follow the best K copyable ones |
 | `stingray leaders list` / `add ADDR [--label L]` / `remove` / `enable` / `disable` | Manage followed wallets. Changes are picked up by a running bot within 30 s |
 | `stingray report [--json]` | PnL per book and leader, latency, slippage, skip reasons, open positions |
+
+## Web UI
+
+The UI in `web/` is a React 19 app built with [Astryx](https://astryx.atmeta.com),
+Meta's open-source design system, on its neutral theme. `npm run build` writes it to
+`src/stingray/static/`, which the bot serves (the Docker image builds it for
+you). The built files are not committed.
+
+To work on the UI with live reload, run the bot, then:
+
+```bash
+npm --prefix web run dev
+```
+
+That serves the UI on http://127.0.0.1:5173 and proxies `/api` to the bot on
+port 8080.
+
+The Astryx agent skill lives in `web/.claude/skills/astryx-project/` (a copy
+for other agents is in `web/.agents/`). Coding agents working in `web/` pick it
+up and follow its rules: start pages from Astryx templates, use components and
+tokens instead of raw HTML and CSS, and run `npx astryx doctor --built .`
+before shipping. After upgrading Astryx, refresh it with
+`npx astryx upgrade --from <old version> --apply`.
 
 ## Wallet labels
 
@@ -177,11 +205,16 @@ src/stingray/
   sim.py      order-book walk (fill-and-kill), fees per level
   paper.py    shadow/paper copy engine, risk limits, exits, settlement
   leaders.py  wallet analysis and labels (market maker, bot, scalper, ...)
-  web.py      web UI API; static/index.html is the page
+  web.py      web UI JSON API; serves the built UI from static/
   report.py   results summary
   store.py    SQLite schema and ledger
   app.py      long-running service
   cli.py      `stingray` command
+web/src/
+  App.tsx     app frame: top navigation, bot status
+  pages/      Leaderboard, Following, Results
+  components/ verdict label, wallet detail panel, follow flow
+  api.ts      typed client for the JSON API
 ```
 
 ## Known limits / next steps
