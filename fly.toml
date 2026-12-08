@@ -1,0 +1,24 @@
+# Fly.io deployment: one always-on machine with a volume for the SQLite file.
+# Rename `app` to something unique before `fly launch --copy-config --no-deploy`.
+app = "stingray-paper"
+primary_region = "iad"
+
+[build]
+
+[env]
+  STINGRAY_DB = "/data/stingray.db"
+  STINGRAY_LOG_LEVEL = "INFO"
+  # To use a custom config, copy it onto the volume and uncomment:
+  # STINGRAY_CONFIG = "/data/config.yaml"
+
+# SQLite needs a persistent disk. Volumes belong to one machine, so run exactly one.
+[[mounts]]
+  source = "stingray_data"
+  destination = "/data"
+
+# No [http_service]: the bot serves nothing, and without a service Fly never
+# auto-stops the machine.
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
