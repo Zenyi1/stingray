@@ -135,15 +135,18 @@ In a scan of the monthly top 40, only 2 wallets passed. Scan wider (`--top 100`,
 
 ## Deploying (Fly.io)
 
-One always-on machine with a 1 GB volume for the SQLite file (fly.io pricing is
-roughly a few dollars a month for this size).
+One always-on machine with a 1 GB volume for the SQLite file (roughly a few
+dollars a month). The bot creates its database on first start and follows the
+wallets listed in `STINGRAY_LEADERS` in `fly.toml`, so no shell step is needed.
+
+Run these from the repository root, logged in with `fly auth login`:
 
 ```bash
 fly launch --copy-config --no-deploy --name <unique-app-name>
 ```
 
 ```bash
-fly volumes create stingray_data --size 1 --region iad
+fly volumes create stingray_data --size 1 --region iad --yes
 ```
 
 ```bash
@@ -151,19 +154,20 @@ fly deploy
 ```
 
 ```bash
-fly ssh console -C "stingray init"
+fly logs
 ```
 
-```bash
-fly ssh console -C "stingray leaders scan --top 100 --save 5"
-```
+Check results at any time:
 
 ```bash
 fly ssh console -C "stingray report"
 ```
 
+Change who you follow, either by editing `STINGRAY_LEADERS` and redeploying,
+or live (picked up within 30 s):
+
 ```bash
-fly logs
+fly ssh console -C "stingray leaders scan --window all --top 100 --save 5"
 ```
 
 Any small always-on Linux box works the same way: `docker build -t stingray .`
