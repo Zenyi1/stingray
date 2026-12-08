@@ -6,7 +6,8 @@ Every leader trade is copied into two books with identical sizing rules:
   case for a copier: what you would earn with zero delay and zero slippage.
 * ``paper``: waits the configured execution latency (plus any taker delay the
   market imposes), fetches the live order book, and fills as a fill-and-kill
-  order capped at the leader's price +/- ``max_slippage``, paying taker fees.
+  order capped at the leader's price +/- ``max_slippage`` (``max_sell_slippage``
+  for exits), paying taker fees.
 
 The gap between the two books is the cost of being a copier rather than the
 leader: latency, slippage, missed fills. That gap is the number that decides
@@ -285,7 +286,7 @@ class PaperEngine:
             self._record("paper", lt, market, "skipped", skip_reason="below_min_size",
                          target_shares=qty)
             return
-        limit = round_to_tick(max(lt.price - self.cfg.max_slippage, market.tick_size),
+        limit = round_to_tick(max(lt.price - self.cfg.max_sell_slippage, market.tick_size),
                               market.tick_size, up=True)
         await self._exec_delay(market)
         try:

@@ -42,6 +42,9 @@ class PaperConfig:
     proportional_ratio: float = 0.01
     # Max price we will pay above (buys) / accept below (sells) the leader's price.
     max_slippage: float = 0.02
+    # Exits get a wider limit: being stuck in a position the leader dumped is
+    # usually worse than a few cents of slippage.
+    max_sell_slippage: float = 0.05
     max_usd_per_market: float = 100.0
     max_buys_per_leader_per_day: int = 5
     # Ignore leader buys smaller than this (dust, tests, rebalancing noise).
