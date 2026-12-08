@@ -90,15 +90,18 @@ def cmd_leaders(cfg, args) -> int:  # type: ignore[no-untyped-def]
             if args.top:
                 cfg.scan.top = args.top
             print(f"scanning top {cfg.scan.top} wallets by {cfg.scan.window} PnL…", file=sys.stderr)
-            scores = asyncio.run(scan(cfg.scan))
+            scores = asyncio.run(scan(cfg.scan, store))
             print(format_table(scores))
             passed = [s for s in scores if s.passed]
-            print(f"\n{len(passed)} of {len(scores)} wallets pass the copyability filters.")
+            counts = {v: sum(s.verdict == v for s in scores) for v in ("copyable", "caution", "avoid")}
+            print(f"\n{len(scores)} wallets: {counts['copyable']} copyable, "
+                  f"{counts['caution']} caution, {counts['avoid']} avoid.")
             if args.save:
                 for s in passed[: args.save]:
                     store.upsert_leader(s.wallet, label=s.name, enabled=True,
                                         notes=f"scan {cfg.scan.window}", score=s.as_dict())
-                print(f"saved {min(args.save, len(passed))} leaders; run `stingray leaders list`")
+                print(f"following the top {min(args.save, len(passed))} copyable wallets; "
+                      "run `stingray leaders list`")
         return 0
     finally:
         store.close()

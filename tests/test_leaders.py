@@ -1,10 +1,24 @@
 from stingray.config import ScanConfig
-from stingray.leaders import TradeRow, WalletScore, analyse_trades, apply_filters
+from stingray.leaders import TradeRow, WalletScore, analyse_trades, classify
 
 
 def row(ts, cond, token, idx, side, size=100.0, price=0.5, slug="some-market"):
     return TradeRow(ts=ts, condition_id=cond, token_id=token, outcome_index=idx, side=side,
                     size=size, price=price, slug=slug)
+
+
+def score(**kw):
+    base = dict(wallet="0x1", name=None, rank=1, pnl=50_000, volume=1e6, trades_per_day=10,
+                sample_markets=40, median_trade_usd=200, pnl_concentration=0.2,
+                days_since_last_trade=1, rewards_usd=0.0, rewards_share=0.0, delayed_share=0.0)
+    base.update(kw)
+    s = WalletScore(**base)
+    classify(s, ScanConfig())
+    return s
+
+
+def codes(s):
+    return [f["code"] for f in s.flags]
 
 
 def test_two_sided_markets_detected():
@@ -35,26 +49,50 @@ def test_updown_share_and_median():
     assert stats["median_trade_usd"] == 27.5
 
 
-def test_filters_pass_a_conviction_trader():
-    s = WalletScore(wallet="0x1", name=None, rank=1, pnl=50_000, volume=1e6,
-                    trades_per_day=10, sample_markets=40, median_trade_usd=200,
-                    pnl_concentration=0.2, days_since_last_trade=1)
-    apply_filters(s, ScanConfig())
-    assert s.passed and s.reasons == []
+def test_conviction_trader_is_copyable():
+    s = score()
+    assert s.verdict == "copyable" and s.label == "Copyable" and s.flags == []
+    assert s.passed
 
 
-def test_filters_reject_market_maker():
-    s = WalletScore(wallet="0x1", name=None, rank=1, pnl=50_000, volume=1e8,
-                    trades_per_day=3000, sample_markets=400, two_sided_share=0.6,
-                    median_trade_usd=4)
-    apply_filters(s, ScanConfig())
-    assert not s.passed
-    assert any("bot-like" in r for r in s.reasons)
-    assert any("both sides" in r for r in s.reasons)
+def test_market_maker_from_two_sided_buying():
+    s = score(two_sided_share=0.6)
+    assert s.verdict == "avoid" and s.label == "Market maker"
 
 
-def test_filters_reject_dormant_wallet():
-    s = WalletScore(wallet="0x1", name=None, rank=1, pnl=5e6, volume=1e7, trades_per_day=2,
-                    sample_markets=40, median_trade_usd=5000, days_since_last_trade=200)
-    apply_filters(s, ScanConfig())
-    assert s.reasons == ["inactive (200d)"]
+def test_market_maker_from_rewards_income():
+    s = score(rewards_usd=168_000, rewards_share=0.5)
+    assert codes(s) == ["market_maker"]
+    assert "liquidity rewards" in s.flags[0]["detail"]
+
+
+def test_small_rewards_are_ignored():
+    assert score(rewards_usd=200, rewards_share=0.9).verdict == "copyable"
+
+
+def test_bot_is_labelled_market_maker_first():
+    s = score(trades_per_day=3000, two_sided_share=0.6, median_trade_usd=4)
+    assert codes(s) == ["market_maker", "hf_bot", "small_trades"]
+    assert s.label == "Market maker" and s.verdict == "avoid"
+
+
+def test_other_avoid_labels():
+    assert score(updown_share=0.9).label == "Short-term crypto bot"
+    assert score(short_hold_share=0.8).label == "Scalper"
+    assert score(days_since_last_trade=200).label == "Inactive"
+    assert score(days_since_last_trade=None).label == "Inactive"
+    assert score(pnl=-5).label == "Not profitable"
+
+
+def test_caution_labels():
+    s = score(pnl_concentration=0.8)
+    assert s.verdict == "caution" and s.label == "One big bet"
+    assert score(sample_markets=3).verdict == "caution"
+    sports = score(delayed_share=0.7)
+    assert sports.verdict == "caution" and sports.label == "Sports bettor"
+
+
+def test_roundtrip_through_dict():
+    s = score(two_sided_share=0.6)
+    again = WalletScore.from_dict(s.as_dict() | {"unknown_future_field": 1})
+    assert again.flags == s.flags and again.verdict == "avoid"

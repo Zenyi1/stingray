@@ -1,15 +1,16 @@
-"""Find wallets worth copying.
+"""Classify wallets by how copyable they are.
 
 The leaderboard ranks by profit, but most top earners can't be copied:
 market makers and arbitrage bots profit from quoting both sides or reacting
 in milliseconds, scalpers hold for minutes, and some wallets made one lucky
-bet. This module pulls the leaderboard, analyses each wallet's recent trades,
-and filters for traders whose edge should survive a few seconds of delay.
+bet. This module analyses a wallet's recent trades and income and labels it.
+It advises; the user decides whom to follow.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import statistics
 import time
@@ -21,10 +22,26 @@ from typing import Any
 from polymarket import AsyncPublicClient
 
 from .config import ScanConfig
+from .store import Store
 
 log = logging.getLogger(__name__)
 
 WINDOW_DAYS = {"day": 1, "week": 7, "month": 30, "all": None}
+
+# Flag code -> (label, severity). "avoid": the edge won't survive copying.
+# "caution": copyable, but the track record is thin or lumpy.
+FLAGS: dict[str, tuple[str, str]] = {
+    "market_maker": ("Market maker", "avoid"),
+    "hf_bot": ("High-frequency bot", "avoid"),
+    "crypto_updown": ("Short-term crypto bot", "avoid"),
+    "scalper": ("Scalper", "avoid"),
+    "inactive": ("Inactive", "avoid"),
+    "unprofitable": ("Not profitable", "avoid"),
+    "sports": ("Sports bettor", "caution"),
+    "one_big_bet": ("One big bet", "caution"),
+    "few_markets": ("Few markets", "caution"),
+    "small_trades": ("Small trades", "caution"),
+}
 
 
 @dataclass
@@ -43,12 +60,15 @@ class TradeRow:
 class WalletScore:
     wallet: str
     name: str | None
-    rank: int
+    rank: int | None
     pnl: float
     volume: float
+    window: str = "month"
     lifetime_trades: int | None = None
     lifetime_markets: int | None = None
     trades_per_day: float | None = None
+    rewards_usd: float | None = None
+    rewards_share: float | None = None
     sample_trades: int = 0
     sample_markets: int = 0
     two_sided_share: float = 0.0
@@ -59,11 +79,26 @@ class WalletScore:
     days_since_last_trade: float | None = None
     pnl_concentration: float | None = None
     edge_per_volume: float = 0.0
-    passed: bool = False
-    reasons: list[str] = field(default_factory=list)
+    flags: list[dict[str, str]] = field(default_factory=list)
+    verdict: str = "copyable"  # copyable | caution | avoid
+    label: str = "Copyable"
+    scanned_at: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return self.verdict == "copyable"
+
+    @property
+    def reasons(self) -> list[str]:
+        return [f["detail"] for f in self.flags]
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "WalletScore":
+        known = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in d.items() if k in known})
 
 
 def analyse_trades(trades: list[TradeRow], short_hold_s: float) -> dict[str, float]:
@@ -109,30 +144,52 @@ def analyse_trades(trades: list[TradeRow], short_hold_s: float) -> dict[str, flo
     )
 
 
-def apply_filters(s: WalletScore, cfg: ScanConfig) -> None:
-    r = s.reasons
-    if s.pnl <= 0:
-        r.append("no profit")
-    if s.trades_per_day is not None and s.trades_per_day > cfg.max_trades_per_day:
-        r.append(f"bot-like: {s.trades_per_day:.0f} trades/day")
-    if s.days_since_last_trade is None or s.days_since_last_trade > cfg.max_days_inactive:
-        idle = "no trades" if s.days_since_last_trade is None else f"{s.days_since_last_trade:.0f}d"
-        r.append(f"inactive ({idle})")
-    if s.sample_markets < cfg.min_markets:
-        r.append(f"few markets ({s.sample_markets})")
+def classify(s: WalletScore, cfg: ScanConfig) -> None:
+    """Set flags, verdict and label from the wallet's stats."""
+    flags: list[tuple[str, str]] = []
+
+    def add(code: str, detail: str) -> None:
+        flags.append((code, detail))
+
+    mm_reasons = []
     if s.two_sided_share > cfg.max_two_sided_share:
-        r.append(f"buys both sides in {s.two_sided_share:.0%} of markets")
-    if s.short_hold_share > cfg.max_short_hold_share:
-        r.append(f"{s.short_hold_share:.0%} of exits within {cfg.short_hold_seconds // 60}m")
+        mm_reasons.append(f"buys both sides in {s.two_sided_share:.0%} of markets")
+    if (s.rewards_share is not None and s.rewards_usd is not None
+            and s.rewards_usd >= cfg.min_rewards_usd and s.rewards_share > cfg.max_rewards_share):
+        mm_reasons.append(f"{s.rewards_share:.0%} of income from liquidity rewards/rebates "
+                          f"(${s.rewards_usd:,.0f})")
+    if mm_reasons:
+        add("market_maker", "; ".join(mm_reasons))
+    if s.trades_per_day is not None and s.trades_per_day > cfg.max_trades_per_day:
+        add("hf_bot", f"{s.trades_per_day:,.0f} trades/day")
     if s.updown_share > cfg.max_updown_share:
-        r.append(f"{s.updown_share:.0%} short-term up/down markets")
-    if s.median_trade_usd < cfg.min_median_trade_usd:
-        r.append(f"median trade ${s.median_trade_usd:.0f}")
+        add("crypto_updown", f"{s.updown_share:.0%} of trades in 5-15 min crypto up/down markets")
+    if s.short_hold_share > cfg.max_short_hold_share:
+        add("scalper", f"{s.short_hold_share:.0%} of exits within "
+                       f"{cfg.short_hold_seconds // 60} min of buying")
+    if s.days_since_last_trade is None or s.days_since_last_trade > cfg.max_days_inactive:
+        add("inactive", "no recent trades" if s.days_since_last_trade is None
+            else f"last trade {s.days_since_last_trade:.0f} days ago")
+    if s.pnl <= 0:
+        add("unprofitable", f"PnL ${s.pnl:,.0f} this {s.window}")
     if s.delayed_share is not None and s.delayed_share > cfg.max_delayed_share:
-        r.append(f"{s.delayed_share:.0%} delayed (live sports) markets")
+        add("sports", f"{s.delayed_share:.0%} of recent markets are sports; in-game markets "
+                      "delay orders and the bot skips those")
     if s.pnl_concentration is not None and s.pnl_concentration > cfg.max_pnl_concentration:
-        r.append(f"one bet = {s.pnl_concentration:.0%} of profit")
-    s.passed = not r
+        add("one_big_bet", f"one position = {s.pnl_concentration:.0%} of profit")
+    if s.sample_markets < cfg.min_markets:
+        add("few_markets", f"only {s.sample_markets} markets traded")
+    if s.median_trade_usd < cfg.min_median_trade_usd:
+        add("small_trades", f"median trade ${s.median_trade_usd:,.0f}")
+
+    s.flags = [dict(code=c, label=FLAGS[c][0], severity=FLAGS[c][1], detail=d) for c, d in flags]
+    severities = {f["severity"] for f in s.flags}
+    s.verdict = "avoid" if "avoid" in severities else "caution" if severities else "copyable"
+    s.label = s.flags[0]["label"] if s.flags else "Copyable"
+
+
+# Kept for callers/tests that use the older name.
+apply_filters = classify
 
 
 async def _fetch_trades(client: AsyncPublicClient, wallet: str, start: int | None,
@@ -157,49 +214,9 @@ async def _fetch_trades(client: AsyncPublicClient, wallet: str, start: int | Non
     return rows[:limit]
 
 
-async def score_wallet(client: AsyncPublicClient, entry: Any, cfg: ScanConfig) -> WalletScore:
-    s = WalletScore(wallet=str(entry.wallet).lower(), name=entry.user_name, rank=entry.rank,
-                    pnl=float(entry.pnl), volume=float(entry.volume))
-    s.edge_per_volume = s.pnl / s.volume if s.volume else 0.0
-    days = WINDOW_DAYS.get(cfg.window)
-    start = int(time.time() - days * 86400) if days else None
-
-    stats = await client.get_user_stats(user=s.wallet)
-    if stats is not None:
-        s.lifetime_markets = stats.traded_market_count
-        if stats.all_time_pnl is not None:
-            s.lifetime_trades = stats.all_time_pnl.trade_count
-        if stats.join_date and s.lifetime_trades:
-            age_days = max(1.0, (datetime.now(UTC) - stats.join_date).total_seconds() / 86400)
-            s.trades_per_day = s.lifetime_trades / age_days
-
-    trades = await _fetch_trades(client, s.wallet, start, cfg.trades_per_wallet)
-    s.sample_trades = len(trades)
-    if trades:
-        s.days_since_last_trade = (time.time() - max(t.ts for t in trades)) / 86400
-    for k, v in analyse_trades(trades, cfg.short_hold_seconds).items():
-        setattr(s, k, v)
-
-    try:
-        top = await client.list_positions(user=s.wallet, status="CLOSED", sort_by="REALIZED_PNL",
-                                          sort_direction="DESC", start=start,
-                                          page_size=1).first_page()
-        if top.items and s.pnl > 0:
-            s.pnl_concentration = float(top.items[0].realized_pnl) / s.pnl
-    except Exception as exc:
-        log.debug("closed positions lookup failed for %s: %r", s.wallet, exc)
-
-    apply_filters(s, cfg)
-    if s.passed:
-        # Only worth the extra lookups for wallets that pass everything else.
-        s.delayed_share = await _delayed_share(client, trades)
-        apply_filters(s, cfg)
-    return s
-
-
 async def _delayed_share(client: AsyncPublicClient, trades: list[TradeRow],
                          sample: int = 20) -> float | None:
-    """Share of recently traded markets that delay taker orders (live sports)."""
+    """Share of recently traded markets that are sports or delay taker orders."""
     recent: list[str] = []
     for t in sorted(trades, key=lambda t: -t.ts):
         if t.condition_id not in recent:
@@ -224,40 +241,168 @@ async def _delayed_share(client: AsyncPublicClient, trades: list[TradeRow],
     return sum(found.values()) / len(found)
 
 
-async def scan(cfg: ScanConfig, concurrency: int = 4) -> list[WalletScore]:
+def _f(v: Any) -> float:
+    return float(v) if v is not None else 0.0
+
+
+async def score_wallet(
+    client: AsyncPublicClient,
+    wallet: str,
+    cfg: ScanConfig,
+    window: str,
+    *,
+    name: str | None = None,
+    rank: int | None = None,
+    pnl: float | None = None,
+    volume: float | None = None,
+) -> WalletScore:
+    """Analyse one wallet. PnL/volume/rank are looked up if not given."""
+    wallet = wallet.lower()
+    if pnl is None:
+        standing = await client.get_trader_leaderboard_standing(user=wallet, window=window)
+        if standing is not None:
+            pnl, volume = float(standing.pnl), float(standing.volume)
+            rank, name = standing.pnl_rank, name or standing.user_name
+    s = WalletScore(wallet=wallet, name=name, rank=rank, pnl=pnl or 0.0, volume=volume or 0.0,
+                    window=window, scanned_at=time.time())
+    s.edge_per_volume = s.pnl / s.volume if s.volume else 0.0
+    days = WINDOW_DAYS.get(window)
+    start = int(time.time() - days * 86400) if days else None
+
+    stats = await client.get_user_stats(user=wallet)
+    if stats is not None:
+        s.lifetime_markets = stats.traded_market_count
+        ap = stats.all_time_pnl
+        if ap is not None:
+            s.lifetime_trades = ap.trade_count
+            s.rewards_usd = _f(ap.reward_income) + _f(ap.maker_rebate)
+            # Compare with the largest profit figure we have: much of a trader's
+            # profit can be unrealized or settled rather than "realized".
+            total = max(_f(ap.economic_pnl), _f(ap.realized_pnl), _f(ap.settled_pnl),
+                        _f(ap.position_pnl), s.pnl, s.rewards_usd, 1.0)
+            s.rewards_share = s.rewards_usd / total
+        if stats.join_date and s.lifetime_trades:
+            age_days = max(1.0, (datetime.now(UTC) - stats.join_date).total_seconds() / 86400)
+            s.trades_per_day = s.lifetime_trades / age_days
+
+    trades = await _fetch_trades(client, wallet, start, cfg.trades_per_wallet)
+    if not trades and start is not None:
+        # Quiet in this window: look further back so we can still describe the wallet.
+        trades = await _fetch_trades(client, wallet, None, cfg.trades_per_wallet)
+    s.sample_trades = len(trades)
+    if trades:
+        s.days_since_last_trade = (time.time() - max(t.ts for t in trades)) / 86400
+    for k, v in analyse_trades(trades, cfg.short_hold_seconds).items():
+        setattr(s, k, v)
+    s.delayed_share = await _delayed_share(client, trades)
+
+    try:
+        top = await client.list_positions(user=wallet, status="CLOSED", sort_by="REALIZED_PNL",
+                                          sort_direction="DESC", start=start,
+                                          page_size=1).first_page()
+        if top.items and s.pnl > 0:
+            s.pnl_concentration = float(top.items[0].realized_pnl) / s.pnl
+    except Exception as exc:
+        log.debug("closed positions lookup failed for %s: %r", wallet, exc)
+
+    classify(s, cfg)
+    return s
+
+
+async def fetch_leaderboard(client: AsyncPublicClient, window: str, top: int) -> list[Any]:
+    entries: list[Any] = []
+    pages = client.list_trader_leaderboard(window=window, sort_by="PNL",
+                                           page_size=min(top, 100))
+    async for page in pages:
+        entries.extend(page.items)
+        if len(entries) >= top:
+            break
+    return entries[:top]
+
+
+class Scanner:
+    """Scores wallets with bounded concurrency and caches results in the store."""
+
+    def __init__(self, store: Store, client: AsyncPublicClient, cfg: ScanConfig,
+                 concurrency: int = 4):
+        self.store = store
+        self.client = client
+        self.cfg = cfg
+        self.sem = asyncio.Semaphore(concurrency)
+        self.jobs: dict[str, dict[str, Any]] = {}  # window -> progress
+
+    def cached(self, wallet: str, window: str) -> WalletScore | None:
+        row = self.store.q1("SELECT data FROM wallet_scores WHERE wallet = ? AND period = ?",
+                            (wallet.lower(), window))
+        return WalletScore.from_dict(json.loads(row["data"])) if row else None
+
+    def _save(self, s: WalletScore) -> None:
+        self.store.conn.execute(
+            "INSERT INTO wallet_scores(wallet, period, data, scanned_at) VALUES(?, ?, ?, ?) "
+            "ON CONFLICT(wallet, period) DO UPDATE SET data = excluded.data, "
+            "scanned_at = excluded.scanned_at",
+            (s.wallet, s.window, json.dumps(s.as_dict()), s.scanned_at),
+        )
+
+    async def score(self, wallet: str, window: str, **known: Any) -> WalletScore:
+        async with self.sem:
+            s = await score_wallet(self.client, wallet, self.cfg, window, **known)
+        self._save(s)
+        return s
+
+    def is_fresh(self, wallet: str, window: str, max_age_s: float) -> bool:
+        s = self.cached(wallet, window)
+        return s is not None and time.time() - s.scanned_at < max_age_s
+
+    async def scan_leaderboard(self, window: str, top: int,
+                               max_age_s: float = 0.0) -> list[WalletScore]:
+        """Score the top wallets on a leaderboard, skipping fresh cached scores."""
+        entries = await fetch_leaderboard(self.client, window, top)
+        job = self.jobs[window] = dict(total=len(entries), done=0, running=True,
+                                       started_at=time.time())
+        out: list[WalletScore] = []
+
+        async def one(e: Any) -> None:
+            wallet = str(e.wallet).lower()
+            try:
+                if max_age_s and self.is_fresh(wallet, window, max_age_s):
+                    s = self.cached(wallet, window)
+                else:
+                    s = await self.score(wallet, window, name=e.user_name, rank=e.rank,
+                                         pnl=float(e.pnl), volume=float(e.volume))
+                if s:
+                    out.append(s)
+            except Exception as exc:
+                log.warning("could not score %s: %r", wallet, exc)
+            finally:
+                job["done"] += 1
+
+        try:
+            await asyncio.gather(*(one(e) for e in entries))
+        finally:
+            job["running"] = False
+        out.sort(key=lambda s: (s.rank or 10**9))
+        return out
+
+
+async def scan(cfg: ScanConfig, store: Store, concurrency: int = 4) -> list[WalletScore]:
     async with AsyncPublicClient() as client:
-        board = await client.list_trader_leaderboard(
-            window=cfg.window, sort_by="PNL", page_size=min(cfg.top, 100)
-        ).first_page()
-        entries = list(board.items)[: cfg.top]
-        sem = asyncio.Semaphore(concurrency)
-
-        async def one(e: Any) -> WalletScore | None:
-            async with sem:
-                try:
-                    return await score_wallet(client, e, cfg)
-                except Exception as exc:
-                    log.warning("could not score %s: %r", e.wallet, exc)
-                    return None
-
-        results = [r for r in await asyncio.gather(*(one(e) for e in entries)) if r]
-    results.sort(key=lambda s: (not s.passed, -s.pnl))
+        scanner = Scanner(store, client, cfg, concurrency)
+        results = await scanner.scan_leaderboard(cfg.window, cfg.top)
+    order = {"copyable": 0, "caution": 1, "avoid": 2}
+    results.sort(key=lambda s: (order[s.verdict], -s.pnl))
     return results
 
 
 def format_table(scores: list[WalletScore]) -> str:
-    head = (f"{'#':>3} {'wallet':<42} {'name':<18} {'pnl $':>11} {'pnl/vol':>7} {'tr/day':>7} "
-            f"{'mkts':>5} {'2side':>6} {'<1h':>5} {'updn':>5} {'dlay':>5} {'med $':>7}  verdict")
+    head = (f"{'#':>3} {'wallet':<42} {'name':<18} {'pnl $':>11} {'tr/day':>7} "
+            f"{'mkts':>5} {'med $':>7}  {'verdict':<9} details")
     lines = [head, "-" * len(head)]
     for s in scores:
-        verdict = "COPYABLE" if s.passed else "; ".join(s.reasons)
+        details = "; ".join(f"{f['label']}: {f['detail']}" for f in s.flags) or "-"
         lines.append(
-            f"{s.rank:>3} {s.wallet:<42} {(s.name or '')[:18]:<18} {s.pnl:>11,.0f} "
-            f"{s.edge_per_volume:>7.1%} "
+            f"{(s.rank or 0):>3} {s.wallet:<42} {(s.name or '')[:18]:<18} {s.pnl:>11,.0f} "
             f"{(f'{s.trades_per_day:.0f}' if s.trades_per_day is not None else '?'):>7} "
-            f"{s.sample_markets:>5} {s.two_sided_share:>6.0%} {s.short_hold_share:>5.0%} "
-            f"{s.updown_share:>5.0%} "
-            f"{(f'{s.delayed_share:.0%}' if s.delayed_share is not None else '-'):>5} "
-            f"{s.median_trade_usd:>7.0f}  {verdict}"
+            f"{s.sample_markets:>5} {s.median_trade_usd:>7.0f}  {s.verdict.upper():<9} {details}"
         )
     return "\n".join(lines)

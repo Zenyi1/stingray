@@ -43,6 +43,8 @@ scan:
   min_markets: 10
   max_trades_per_day: 150
   max_two_sided_share: 0.3
+  max_rewards_share: 0.2 # liquidity rewards + rebates as a share of income
+  min_rewards_usd: 1000
   max_short_hold_share: 0.5
   max_updown_share: 0.3
   max_delayed_share: 0.5

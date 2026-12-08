@@ -71,9 +71,13 @@ class ScanConfig:
     min_markets: int = 10
     max_trades_per_day: float = 150.0
     max_two_sided_share: float = 0.3
+    # Market-maker signal: share of all-time income from liquidity rewards and
+    # maker rebates, counted only above min_rewards_usd.
+    max_rewards_share: float = 0.2
+    min_rewards_usd: float = 1000.0
     max_short_hold_share: float = 0.5
     max_updown_share: float = 0.3
-    # Share of a wallet's markets that hold taker orders for seconds (live sports).
+    # Share of a wallet's recent markets that are sports (flagged as caution).
     max_delayed_share: float = 0.5
     max_pnl_concentration: float = 0.5
     min_median_trade_usd: float = 10.0

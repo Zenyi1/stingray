@@ -137,6 +137,15 @@ CREATE TABLE IF NOT EXISTS settlements (
     settled_at REAL NOT NULL
 );
 
+-- Cached wallet classifications, per leaderboard window.
+CREATE TABLE IF NOT EXISTS wallet_scores (
+    wallet TEXT NOT NULL,
+    period TEXT NOT NULL,
+    data TEXT NOT NULL,
+    scanned_at REAL NOT NULL,
+    PRIMARY KEY (wallet, period)
+);
+
 CREATE TABLE IF NOT EXISTS marks (
     token_id TEXT PRIMARY KEY,
     price REAL NOT NULL,
