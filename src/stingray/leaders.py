@@ -54,6 +54,7 @@ class WalletScore:
     two_sided_share: float = 0.0
     short_hold_share: float = 0.0
     updown_share: float = 0.0
+    delayed_share: float | None = None
     median_trade_usd: float = 0.0
     pnl_concentration: float | None = None
     edge_per_volume: float = 0.0
@@ -123,6 +124,8 @@ def apply_filters(s: WalletScore, cfg: ScanConfig) -> None:
         r.append(f"{s.updown_share:.0%} short-term up/down markets")
     if s.median_trade_usd < cfg.min_median_trade_usd:
         r.append(f"median trade ${s.median_trade_usd:.0f}")
+    if s.delayed_share is not None and s.delayed_share > cfg.max_delayed_share:
+        r.append(f"{s.delayed_share:.0%} delayed (live sports) markets")
     if s.pnl_concentration is not None and s.pnl_concentration > cfg.max_pnl_concentration:
         r.append(f"one bet = {s.pnl_concentration:.0%} of profit")
     s.passed = not r
@@ -181,7 +184,38 @@ async def score_wallet(client: AsyncPublicClient, entry: Any, cfg: ScanConfig) -
         log.debug("closed positions lookup failed for %s: %r", s.wallet, exc)
 
     apply_filters(s, cfg)
+    if s.passed:
+        # Only worth the extra lookups for wallets that pass everything else.
+        s.delayed_share = await _delayed_share(client, trades)
+        apply_filters(s, cfg)
     return s
+
+
+async def _delayed_share(client: AsyncPublicClient, trades: list[TradeRow],
+                         sample: int = 20) -> float | None:
+    """Share of recently traded markets that delay taker orders (live sports)."""
+    recent: list[str] = []
+    for t in sorted(trades, key=lambda t: -t.ts):
+        if t.condition_id not in recent:
+            recent.append(t.condition_id)
+        if len(recent) >= sample:
+            break
+    if not recent:
+        return None
+    found: dict[str, bool] = {}
+    for closed in (None, True):
+        try:
+            page = await client.list_markets(condition_ids=recent, closed=closed,
+                                             page_size=sample).first_page()
+        except Exception as exc:
+            log.debug("market lookup failed: %r", exc)
+            continue
+        for m in page.items:
+            delay = m.trading.seconds_delay or 0
+            found[str(m.condition_id)] = float(delay) > 0 or bool(m.sports.game_id)
+    if not found:
+        return None
+    return sum(found.values()) / len(found)
 
 
 async def scan(cfg: ScanConfig, concurrency: int = 4) -> list[WalletScore]:
@@ -207,7 +241,7 @@ async def scan(cfg: ScanConfig, concurrency: int = 4) -> list[WalletScore]:
 
 def format_table(scores: list[WalletScore]) -> str:
     head = (f"{'#':>3} {'wallet':<42} {'name':<18} {'pnl $':>11} {'pnl/vol':>7} {'tr/day':>7} "
-            f"{'mkts':>5} {'2side':>6} {'<1h':>5} {'updn':>5} {'med $':>7}  verdict")
+            f"{'mkts':>5} {'2side':>6} {'<1h':>5} {'updn':>5} {'dlay':>5} {'med $':>7}  verdict")
     lines = [head, "-" * len(head)]
     for s in scores:
         verdict = "COPYABLE" if s.passed else "; ".join(s.reasons)
@@ -216,6 +250,8 @@ def format_table(scores: list[WalletScore]) -> str:
             f"{s.edge_per_volume:>7.1%} "
             f"{(f'{s.trades_per_day:.0f}' if s.trades_per_day is not None else '?'):>7} "
             f"{s.sample_markets:>5} {s.two_sided_share:>6.0%} {s.short_hold_share:>5.0%} "
-            f"{s.updown_share:>5.0%} {s.median_trade_usd:>7.0f}  {verdict}"
+            f"{s.updown_share:>5.0%} "
+            f"{(f'{s.delayed_share:.0%}' if s.delayed_share is not None else '-'):>5} "
+            f"{s.median_trade_usd:>7.0f}  {verdict}"
         )
     return "\n".join(lines)

@@ -69,6 +69,8 @@ class ScanConfig:
     max_two_sided_share: float = 0.3
     max_short_hold_share: float = 0.5
     max_updown_share: float = 0.3
+    # Share of a wallet's markets that hold taker orders for seconds (live sports).
+    max_delayed_share: float = 0.5
     max_pnl_concentration: float = 0.5
     min_median_trade_usd: float = 10.0
     short_hold_seconds: int = 3600
