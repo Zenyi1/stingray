@@ -61,6 +61,7 @@ def env():
     store = Store(":memory:")
     cfg = PaperConfig(exec_latency_ms=0, fixed_usd=20.0)
     store.ensure_accounts(cfg.starting_cash)
+    store.upsert_leader(L)
     markets = FakeMarkets([market(YES), market(NO)])
     client = FakeClient()
     client.books[YES] = ([(0.41, 100), (0.45, 1000)], [(0.39, 100), (0.30, 1000)])
@@ -191,3 +192,15 @@ async def test_sell_uses_wider_exit_slippage(env):
     sell = orders(env.store, "paper")[-1]
     assert sell["status"] == "filled" and sell["avg_price"] == pytest.approx(0.46)
     assert sell["limit_price"] == pytest.approx(0.45)
+
+
+async def test_unfollowed_leader_exits_still_mirrored(env):
+    await env.engine.handle(trade(side=BUY, shares=100, tx="0x1"))
+    env.store.set_leader_enabled(L, False)
+    assert L in env.store.watched_leader_addresses()  # still watched: we hold a position
+    await env.engine.handle(trade(side=BUY, shares=100, tx="0x2"))
+    assert len(orders(env.store, "paper")) == 1  # no new buys copied
+    env.client.books[YES] = ([], [(0.50, 1000)])
+    await env.engine.handle(trade(side=SELL, shares=200, price=0.50, tx="0x3"))
+    assert env.store.position("paper", L, YES)["shares"] == 0
+    assert L not in env.store.watched_leader_addresses()

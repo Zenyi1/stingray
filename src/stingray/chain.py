@@ -251,7 +251,7 @@ class ChainWatcher:
     # -- leader set -------------------------------------------------------
 
     def refresh_leaders(self) -> bool:
-        current = self.store.enabled_leader_addresses()
+        current = self.store.watched_leader_addresses()
         if current != self.leaders:
             added, removed = current - self.leaders, self.leaders - current
             self.leaders = current

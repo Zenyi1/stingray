@@ -65,6 +65,9 @@ class PaperEngine:
         delta = lt.shares if lt.side == BUY else -lt.shares
         self.store.add_leader_position(lt.leader, lt.token_id, delta)
 
+        if lt.side == BUY and lt.leader not in self.store.enabled_leader_addresses():
+            return  # unfollowed: we only mirror their exits now
+
         market = await self.markets.get(lt.token_id)
         log.info(
             "leader %s %s %.2f @ %.3f ($%.2f) %s [%s] lag %.1fs",

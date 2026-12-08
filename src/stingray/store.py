@@ -277,6 +277,13 @@ class Store:
     def enabled_leader_addresses(self) -> set[str]:
         return {r["address"] for r in self.list_leaders(enabled_only=True)}
 
+    def watched_leader_addresses(self) -> set[str]:
+        """Enabled leaders, plus unfollowed ones we still hold copied positions from
+        (their exits must still be mirrored)."""
+        held = {r["leader"] for r in self.q(
+            "SELECT DISTINCT leader FROM positions WHERE shares > ?", (EPS,))}
+        return self.enabled_leader_addresses() | held
+
     # -- fills & leader trades -------------------------------------------
 
     def insert_fill(self, fill: Fill, seen_at: float) -> bool:
