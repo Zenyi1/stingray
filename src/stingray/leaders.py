@@ -173,8 +173,8 @@ def classify(s: WalletScore, cfg: ScanConfig) -> None:
     if s.pnl <= 0:
         add("unprofitable", f"PnL ${s.pnl:,.0f} this {s.window}")
     if s.delayed_share is not None and s.delayed_share > cfg.max_delayed_share:
-        add("sports", f"{s.delayed_share:.0%} of recent markets are sports; in-game markets "
-                      "delay orders and the bot skips those")
+        add("sports", f"{s.delayed_share:.0%} of recent markets are sports "
+                      "(in-game markets delay orders; the bot skips those)")
     if s.pnl_concentration is not None and s.pnl_concentration > cfg.max_pnl_concentration:
         add("one_big_bet", f"one position = {s.pnl_concentration:.0%} of profit")
     if s.sample_markets < cfg.min_markets:
@@ -276,10 +276,11 @@ async def score_wallet(
         if ap is not None:
             s.lifetime_trades = ap.trade_count
             s.rewards_usd = _f(ap.reward_income) + _f(ap.maker_rebate)
-            # Compare with the largest profit figure we have: much of a trader's
-            # profit can be unrealized or settled rather than "realized".
+            # Compare with the largest all-time profit figure: much of a trader's
+            # profit can be settled or unrealized rather than "realized". Window
+            # PnL isn't comparable with all-time rewards, so it is left out.
             total = max(_f(ap.economic_pnl), _f(ap.realized_pnl), _f(ap.settled_pnl),
-                        _f(ap.position_pnl), s.pnl, s.rewards_usd, 1.0)
+                        _f(ap.position_pnl), s.rewards_usd, 1.0)
             s.rewards_share = s.rewards_usd / total
         if stats.join_date and s.lifetime_trades:
             age_days = max(1.0, (datetime.now(UTC) - stats.join_date).total_seconds() / 86400)

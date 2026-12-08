@@ -74,7 +74,7 @@ class ScanConfig:
     # Market-maker signal: share of all-time income from liquidity rewards and
     # maker rebates, counted only above min_rewards_usd.
     max_rewards_share: float = 0.2
-    min_rewards_usd: float = 1000.0
+    min_rewards_usd: float = 10000.0
     max_short_hold_share: float = 0.5
     max_updown_share: float = 0.3
     # Share of a wallet's recent markets that are sports (flagged as caution).
