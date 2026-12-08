@@ -122,6 +122,8 @@ class WebApp:
         if task and not task.done():
             return
         top = self.cfg.ui.leaderboard_top
+        # Show the job as running straight away; the scanner fills in the totals.
+        self.scanner.jobs[window] = dict(total=0, done=0, running=True, started_at=time.time())
 
         async def job() -> None:
             try:
