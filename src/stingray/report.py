@@ -45,14 +45,20 @@ def book_summary(store: Store, book: str) -> dict[str, Any]:
     )
 
 
+# Trades first seen later than this after their block were recovered by the
+# catch-up scan after a restart, not detected live; they'd distort speed stats.
+LIVE_DETECTION_S = 60.0
+
+
 def build_report(store: Store) -> dict[str, Any]:
     first = store.q1("SELECT MIN(detected_at) AS t FROM leader_trades")["t"]
     lt_counts = {r["side"]: r["n"] for r in store.q(
         "SELECT side, COUNT(*) AS n FROM leader_trades GROUP BY side")}
     books = {b: book_summary(store, b) for b in ("shadow", "paper")}
 
-    detect = [r["v"] for r in store.q(
+    all_lags = [r["v"] for r in store.q(
         "SELECT detected_at - block_ts AS v FROM leader_trades")]
+    detect = [v for v in all_lags if v <= LIVE_DETECTION_S]
     total = [r["v"] for r in store.q(
         "SELECT total_lag_s AS v FROM orders WHERE book = 'paper' "
         "AND status IN ('filled', 'partial')")]
@@ -92,7 +98,8 @@ def build_report(store: Store) -> dict[str, Any]:
     return dict(
         generated_at=time.time(), first_trade_at=first, leader_trades=lt_counts, books=books,
         detect_lag_s=dict(p50=_pct(detect, 0.5), p90=_pct(detect, 0.9),
-                          max=max(detect) if detect else None, n=len(detect)),
+                          max=max(detect) if detect else None, n=len(detect),
+                          recovered=len(all_lags) - len(detect)),
         fill_lag_s=dict(p50=_pct(total, 0.5), p90=_pct(total, 0.9), n=len(total)),
         buy_slippage_cents=dict(mean=statistics.fmean(buy_slip) if buy_slip else None,
                                 p50=_pct(buy_slip, 0.5), p90=_pct(buy_slip, 0.9), n=len(buy_slip)),
@@ -129,7 +136,8 @@ def format_report(r: dict[str, Any], store: Store) -> str:
     out.append("")
     d, f = r["detect_lag_s"], r["fill_lag_s"]
     out.append(f"Detection lag (block -> seen):  p50 {_fmt(d['p50'], '.1f', 's')}  "
-               f"p90 {_fmt(d['p90'], '.1f', 's')}  max {_fmt(d['max'], '.1f', 's')}  (n={d['n']})")
+               f"p90 {_fmt(d['p90'], '.1f', 's')}  max {_fmt(d['max'], '.1f', 's')}  (n={d['n']})"
+               + (f"  [{d['recovered']} recovered after restarts]" if d["recovered"] else ""))
     out.append(f"Fill lag (block -> paper fill): p50 {_fmt(f['p50'], '.1f', 's')}  "
                f"p90 {_fmt(f['p90'], '.1f', 's')}  (n={f['n']})")
     bs, ss = r["buy_slippage_cents"], r["sell_slippage_cents"]

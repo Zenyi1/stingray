@@ -75,3 +75,18 @@ def test_seed_leaders_adds_once_and_respects_removal(store):
     store.remove_leader(a)
     assert store.seed_leaders([a, b]) == 0  # a stays removed after a restart
     assert store.enabled_leader_addresses() == {b.lower()}
+
+
+def test_report_separates_recovered_trades_from_live_lag(store):
+    from stingray.models import LeaderTrade
+    from stingray.report import build_report
+
+    def lt(tx, lag):
+        return LeaderTrade(tx_hash=tx, leader=L, token_id=TOK, side="BUY", shares=1, usdc=0.5,
+                           fee=0, block_number=1, block_ts=1000, detected_at=1000 + lag,
+                           first_log_index=0, exchange="0x")
+
+    for i, lag in enumerate([0.5, 0.7, 1.0, 400.0]):
+        store.insert_leader_trade(lt(f"0x{i}", lag))
+    d = build_report(store)["detect_lag_s"]
+    assert d["n"] == 3 and d["recovered"] == 1 and d["max"] == 1.0

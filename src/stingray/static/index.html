@@ -261,7 +261,8 @@ async function loadResults() {
       <div class="card"><h3>Speed</h3><div class="kv">
         <span>Trade on-chain → seen (p50)</span><span>${sec(r.detect_lag_s.p50)}</span>
         <span>Trade on-chain → seen (p90)</span><span>${sec(r.detect_lag_s.p90)}</span>
-        <span>Trade on-chain → paper fill (p50)</span><span>${sec(r.fill_lag_s.p50)}</span></div></div>
+        <span>Trade on-chain → paper fill (p50)</span><span>${sec(r.fill_lag_s.p50)}</span>
+        ${r.detect_lag_s.recovered ? `<span class="muted">Recovered after restarts</span><span class="muted">${r.detect_lag_s.recovered}</span>` : ""}</div></div>
       <div class="card"><h3>Slippage vs leader</h3><div class="kv">
         <span>Buys (mean)</span><span>${cents(r.buy_slippage_cents.mean)}</span>
         <span>Sells (mean)</span><span>${cents(r.sell_slippage_cents.mean)}</span>
