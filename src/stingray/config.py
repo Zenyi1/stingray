@@ -87,6 +87,18 @@ class ScanConfig:
 
 
 @dataclass
+class UiConfig:
+    enabled: bool = True
+    # Loopback by default. Any other host requires a password.
+    host: str = "127.0.0.1"
+    port: int = 8080
+    password: str | None = None
+    leaderboard_top: int = 100
+    # Re-analyse leaderboard wallets whose labels are older than this.
+    rescan_hours: float = 24.0
+
+
+@dataclass
 class Config:
     db_path: str = "data/stingray.db"
     log_level: str = "INFO"
@@ -98,6 +110,7 @@ class Config:
     chain: ChainConfig = field(default_factory=ChainConfig)
     paper: PaperConfig = field(default_factory=PaperConfig)
     scan: ScanConfig = field(default_factory=ScanConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
 
 
 def _merge(obj: Any, data: dict[str, Any]) -> Any:
@@ -132,6 +145,12 @@ def load_config(path: str | os.PathLike[str] | None = None) -> Config:
         cfg.chain.rpc_ws = v
     if v := os.environ.get("STINGRAY_LOG_LEVEL"):
         cfg.log_level = v
+    if v := os.environ.get("STINGRAY_UI_HOST"):
+        cfg.ui.host = v
+    if v := os.environ.get("STINGRAY_UI_PORT") or os.environ.get("PORT"):
+        cfg.ui.port = int(v)
+    if v := os.environ.get("STINGRAY_UI_PASSWORD"):
+        cfg.ui.password = v
     if v := os.environ.get("STINGRAY_LEADERS"):
         cfg.leaders = [a.strip() for a in v.replace(",", " ").split() if a.strip()]
 

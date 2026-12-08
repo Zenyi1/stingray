@@ -52,3 +52,11 @@ scan:
   min_median_trade_usd: 10
   max_days_inactive: 14
   short_hold_seconds: 3600
+
+ui:
+  enabled: true
+  host: 127.0.0.1 # any other host requires a password (env STINGRAY_UI_PASSWORD)
+  port: 8080
+  password: null
+  leaderboard_top: 100
+  rescan_hours: 24
