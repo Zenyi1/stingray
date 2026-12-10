@@ -146,6 +146,22 @@ CREATE TABLE IF NOT EXISTS wallet_scores (
     PRIMARY KEY (wallet, period)
 );
 
+-- Backtest inputs fetched from Polygon, cached so re-runs don't refetch.
+-- One row per leader transaction: its block, exact fills and the real taker
+-- trades in the blocks that followed (JSON).
+CREATE TABLE IF NOT EXISTS bt_tx (
+    tx_hash TEXT PRIMARY KEY,
+    to_block INTEGER NOT NULL,       -- last block of the following trades we fetched
+    data TEXT NOT NULL
+);
+
+-- Latest backtest result per wallet.
+CREATE TABLE IF NOT EXISTS backtests (
+    wallet TEXT PRIMARY KEY,
+    created_at REAL NOT NULL,
+    data TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS marks (
     token_id TEXT PRIMARY KEY,
     price REAL NOT NULL,

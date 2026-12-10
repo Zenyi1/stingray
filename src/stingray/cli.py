@@ -107,6 +107,93 @@ def cmd_leaders(cfg, args) -> int:  # type: ignore[no-untyped-def]
         store.close()
 
 
+def format_backtest(r: dict) -> str:  # type: ignore[type-arg]
+    """Plain-text backtest report: one row per copier (shadow, then each delay)."""
+    from datetime import UTC, datetime
+
+    def day(ts: float) -> str:
+        return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+
+    def money(v: float | None) -> str:
+        return "-" if v is None else f"{v:+,.2f}"
+
+    out = [
+        f"Backtest {r['wallet']}  last {r['days']} days ({day(r['start_ts'])} to {day(r['end_ts'])})",
+        f"Leader: {r['leader_buys']} buys (${r['leader_buy_usdc']:,.0f}), {r['leader_sells']} sells, "
+        f"{r['leader_merges']} merges",
+        "",
+        f"{'copier':<9}{'copied':>7}{'partial':>8}{'skipped':>8}{'exits':>6}{'invested':>10}"
+        f"{'fees':>8}{'realized':>10}{'unreal.':>9}{'total':>10}{'per $':>8}{'peak cap':>10}{'ROI':>8}"
+        f"{'slip':>7}",
+    ]
+    for run in r["runs"]:
+        roi = "-" if run["roi"] is None else f"{run['roi']:+.1%}"
+        per = "-" if run["return_on_invested"] is None else f"{run['return_on_invested']:+.1%}"
+        slip = "-" if run["buy_slippage_c"] is None else f"{run['buy_slippage_c']:.2f}c"
+        out.append(
+            f"{run['label']:<9}{run['buys_copied']:>7}{run['buys_partial']:>8}{run['buys_skipped']:>8}"
+            f"{run['exits_mirrored']:>6}{run['invested']:>10,.2f}{run['fees']:>8,.2f}"
+            f"{money(run['realized_pnl']):>10}{money(run['unrealized_pnl']):>9}"
+            f"{money(run['total_pnl']):>10}{per:>8}{run['peak_capital']:>10,.2f}{roi:>8}{slip:>7}"
+        )
+    out.append("  shadow = copied instantly at the leader's own price (best case); "
+               "Ns = copy placed N seconds after the leader's trade, filled only at real later trades")
+    out.append("  per $ = total profit per dollar invested; ROI = profit on the peak capital tied up "
+               "at once (high when markets resolve fast and capital is reused)")
+    for run in r["runs"]:
+        if run["skip_reasons"]:
+            reasons = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in run["skip_reasons"].items())
+            out.append(f"  skipped ({run['label']}): {reasons}")
+        if run["latency_s"] is not None and (run["fills_observed"] or run["fills_estimated"]):
+            total = run["fills_observed"] + run["fills_estimated"]
+            out.append(f"  priced ({run['label']}): {run['fills_observed']} of {total} fills from real "
+                       f"later trades, {run['fills_estimated']} estimated (nobody traded our way)")
+        if run["open_positions"]:
+            out.append(f"  open at end ({run['label']}): {run['open_positions']} positions marked at "
+                       f"mid-price ({run['unpriced_open']} had no price, counted at cost)")
+    for note in r.get("notes", []):
+        out.append(f"Note: {note}")
+    out.append("")
+    out.append("How to read this honestly:")
+    out.extend(f"  - {c}" for c in r["caveats"])
+    return "\n".join(out)
+
+
+def cmd_backtest(cfg, args) -> int:  # type: ignore[no-untyped-def]
+    from polymarket import AsyncPublicClient
+
+    from .backtest_data import run_backtest
+    from .chain import RpcClient
+    from .markets import MarketCache
+
+    if not ADDRESS.match(args.address):
+        print("give a 0x wallet address")
+        return 2
+    if args.days:
+        cfg.backtest.days = args.days
+    if args.latency:
+        cfg.backtest.latencies_s = [float(x) for x in args.latency.split(",") if x.strip()]
+
+    def progress(stage: str, done: int, total: int) -> None:
+        print(f"\r{stage}: {done}/{total}   ", end="", file=sys.stderr, flush=True)
+
+    async def go():  # type: ignore[no-untyped-def]
+        store = _store(cfg)
+        rpc = RpcClient(cfg.chain.rpc_http)
+        try:
+            async with AsyncPublicClient() as client:
+                return await run_backtest(args.address, cfg, client, rpc, store,
+                                          MarketCache(store, client), progress)
+        finally:
+            await rpc.close()
+            store.close()
+
+    result = asyncio.run(go())
+    print(file=sys.stderr)
+    print(json.dumps(result.as_dict(), indent=2) if args.json else format_backtest(result.as_dict()))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stingray", description="Polymarket paper copy-trader")
     parser.add_argument("--config", help="path to config.yaml (default: ./config.yaml if present)")
@@ -120,6 +207,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("report", help="show paper-trading results")
     p.add_argument("--json", action="store_true")
 
+    p = sub.add_parser("backtest", help="replay a wallet's past trades as if copied")
+    p.add_argument("address")
+    p.add_argument("--days", type=int, help="how far back (default from config: 30)")
+    p.add_argument("--latency", help="copy delays in seconds, comma-separated (default 2,10,30)")
+    p.add_argument("--json", action="store_true")
+
     p = sub.add_parser("leaders", help="find and manage wallets to copy")
     p.add_argument("action", choices=["scan", "list", "add", "remove", "enable", "disable"])
     p.add_argument("address", nargs="?")
@@ -131,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cfg = load_config(args.config)
     _setup_logging(cfg.log_level)
-    handlers = {"init": cmd_init, "run": cmd_run, "report": cmd_report, "leaders": cmd_leaders}
+    handlers = {"init": cmd_init, "run": cmd_run, "report": cmd_report, "leaders": cmd_leaders,
+                "backtest": cmd_backtest}
     return handlers[args.command](cfg, args)
 
 
