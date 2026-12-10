@@ -170,8 +170,8 @@ async def gather(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcCl
     # Token ids for merges: a merge names a market, and we may hold either side.
     merge_conditions = sorted({g.condition_id for g in groups if g.kind == "MERGE"})
     condition_tokens: dict[str, set[str]] = defaultdict(set)
-    for i in range(0, len(merge_conditions), 20):
-        for ref in await client.get_token_references(condition_ids=merge_conditions[i:i + 20]):
+    for i in range(0, len(merge_conditions), 10):  # the API takes at most 10 per call
+        for ref in await client.get_token_references(condition_ids=merge_conditions[i:i + 10]):
             condition_tokens[str(ref.condition_id)].add(str(ref.asset_id))
 
     # Which tokens to collect trades for, per transaction.
