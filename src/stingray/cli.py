@@ -117,8 +117,11 @@ def format_backtest(r: dict) -> str:  # type: ignore[type-arg]
     def money(v: float | None) -> str:
         return "-" if v is None else f"{v:+,.2f}"
 
+    mode = r.get("mode", "rules")
     out = [
-        f"Backtest {r['wallet']}  last {r['days']} days ({day(r['start_ts'])} to {day(r['end_ts'])})",
+        f"Backtest {r['wallet']}  last {r['days']} days ({day(r['start_ts'])} to {day(r['end_ts'])})"
+        + ("  EVALUATE: one fixed-stake bet per market entered, no caps" if mode == "evaluate"
+           else "  with your paper rules"),
         f"Leader: {r['leader_buys']} buys (${r['leader_buy_usdc']:,.0f}), {r['leader_sells']} sells, "
         f"{r['leader_merges']} merges"
         + (f"  [newest trades only, from {day(r['first_event_ts'])}]"
@@ -142,6 +145,19 @@ def format_backtest(r: dict) -> str:  # type: ignore[type-arg]
                "Ns = copy placed N seconds after the leader's trade, filled only at real later trades")
     out.append("  per $ = total profit per dollar invested; ROI = profit on the peak capital tied up "
                "at once (high when markets resolve fast and capital is reused)")
+    out.append("")
+    out.append(f"{'copier':<9}{'bets':>6}{'closed':>8}{'won':>6}{'win %':>7}{'avg return/bet':>16}"
+               f"{'95% range':>20}")
+    for run in r["runs"]:
+        closed = run.get("bets_closed", 0)
+        win = f"{run['bet_wins'] / closed:.0%}" if closed else "-"
+        avg = "-" if run.get("mean_bet_return") is None else f"{run['mean_bet_return']:+.1%}"
+        ci = run.get("bet_return_ci95")
+        rng = "-" if not ci else f"{ci[0]:+.1%} to {ci[1]:+.1%}"
+        out.append(f"{run['label']:<9}{run.get('bets', 0):>6}{closed:>8}{run.get('bet_wins', 0):>6}"
+                   f"{win:>7}{avg:>16}{rng:>20}")
+    out.append("  a bet = our whole position in one market outcome; if the 95% range spans 0%, "
+               "this can't be told apart from luck")
     for run in r["runs"]:
         if run["skip_reasons"]:
             reasons = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in run["skip_reasons"].items())
@@ -185,7 +201,8 @@ def cmd_backtest(cfg, args) -> int:  # type: ignore[no-untyped-def]
         try:
             async with AsyncPublicClient() as client:
                 return await run_backtest(args.address, cfg, client, rpc, store,
-                                          MarketCache(store, client), progress)
+                                          MarketCache(store, client), progress,
+                                          evaluate=args.evaluate)
         finally:
             await rpc.close()
             store.close()
@@ -213,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("address")
     p.add_argument("--days", type=int, help="how far back (default from config: 30)")
     p.add_argument("--latency", help="copy delays in seconds, comma-separated (default 2,10,30)")
+    p.add_argument("--evaluate", action="store_true",
+                   help="judge the wallet: one fixed-stake bet per market it entered, no caps")
     p.add_argument("--json", action="store_true")
 
     p = sub.add_parser("leaders", help="find and manage wallets to copy")

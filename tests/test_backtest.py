@@ -278,3 +278,12 @@ def test_market_order_delay_is_added_to_ours():
     c = simulate([ev], mk, {}, {}, PaperConfig(skip_delayed_markets=False), [2.0], 60.0,
                  end_ts=T0 + 10**6)[1].copies[0]
     assert c.avg_price == pytest.approx(0.41)
+
+
+def test_evaluate_entry_is_the_first_buy_even_if_filtered():
+    rows = [(4, BUY, 500, 0.50)]
+    first = buy(0.99, rows=rows, tx="0x1")  # out of the price range
+    later = buy(0.50, dt=10, rows=rows, tx="0x2")  # a top-up must not become the entry
+    r = ev_run([first, later], markets={YES: market(YES), NO: market(NO)})["2s"]
+    assert r.buys_copied == 0
+    assert r.skip_reasons == {"price_out_of_range": 1, "repeat_buy_same_market": 1}

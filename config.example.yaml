@@ -58,6 +58,8 @@ backtest:
   latencies_s: [2.0, 10.0, 30.0] # copy delays to compare, seconds after the leader's block
   fill_window_s: 60 # look this long for real trades to fill against; none = no fill
   max_trades: 400
+  evaluate_stake_usd: 20 # evaluate mode: one bet of this size per market entered
+  evaluate_max_trades: 5000
   block_time_s: 2.0
 
 ui:

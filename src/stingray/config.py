@@ -104,6 +104,11 @@ class BacktestConfig:
     fill_window_s: float = 60.0
     # Most leader trades replayed per wallet (newest kept).
     max_trades: int = 400
+    # Evaluate mode: one fixed-stake bet per market the leader enters, no caps.
+    # It only fetches chain data for the trades it copies, so it can afford
+    # a much longer history.
+    evaluate_stake_usd: float = 20.0
+    evaluate_max_trades: int = 5000
     # Polygon block time, used to turn seconds into a block range.
     block_time_s: float = 2.0
 

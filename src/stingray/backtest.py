@@ -451,15 +451,17 @@ class _Book:
         if self.evaluate:
             # One bet per market outcome: the leader's first buy is the entry;
             # their later top-ups are the same bet, not new ones.
+            # The first buy defines the entry even if it's then filtered out, so
+            # a later top-up never stands in for it.
             token = ev.token_id or ""
             if token in self.entered:
                 return "repeat_buy_same_market"
+            self.entered.add(token)
             if not (cfg.min_price <= price <= cfg.max_price):
                 return "price_out_of_range"
             limit = round_to_tick(min(price + cfg.max_slippage, 1 - m.tick_size), m.tick_size, up=False)
             if self.stake / limit < m.min_order_size:
                 return "below_min_size"
-            self.entered.add(token)
             return None
         if ev.usdc < cfg.min_leader_trade_usd:
             return "leader_trade_too_small"

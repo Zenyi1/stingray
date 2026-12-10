@@ -151,21 +151,44 @@ async def _tx_data(rpc: RpcClient, store: Store, tx: str, tokens: set[str], n_bl
     return data
 
 
+def _needed_for_evaluate(groups: list[_Group]) -> set[str]:
+    """Transactions evaluate mode needs chain data for.
+
+    It copies only the leader's first buy in each market outcome, then
+    mirrors their sells and merges in those markets. Later top-up buys only
+    update the leader's tracked inventory, for which Data API sizes suffice.
+    """
+    needed: set[str] = set()
+    first_buy: dict[str, _Group] = {}
+    for g in sorted(groups, key=lambda g: g.ts):
+        if g.kind == "TRADE" and g.side == BUY and g.token_id and g.token_id not in first_buy:
+            first_buy[g.token_id] = g
+            needed.add(g.tx)
+    entered_conditions = {g.condition_id for g in first_buy.values()}
+    for g in groups:
+        if (g.kind == "TRADE" and g.side != BUY and g.token_id in first_buy) or (
+                g.kind == "MERGE" and g.condition_id in entered_conditions):
+            needed.add(g.tx)
+    return needed
+
+
 async def gather(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcClient,
                  store: Store, markets: MarketCache, progress: Progress | None = None,
-                 concurrency: int = 6) -> Inputs:
+                 concurrency: int = 6, evaluate: bool = False) -> Inputs:
     bt = cfg.backtest
     wallet = wallet.lower()
     now = int(time.time())
     out = Inputs(start_ts=now - bt.days * 86400, end_ts=now)
     report = progress or (lambda stage, done, total: None)
+    max_trades = bt.evaluate_max_trades if evaluate else bt.max_trades
 
     report("Reading the wallet's trades", 0, 1)
-    groups, out.truncated = await _leader_activity(client, wallet, out.start_ts, bt.max_trades)
+    groups, out.truncated = await _leader_activity(client, wallet, out.start_ts, max_trades)
     if out.truncated:
-        out.notes.append(f"Only the newest {bt.max_trades} trades were replayed.")
+        out.notes.append(f"Only the newest {max_trades} trades were replayed.")
     if not groups:
         return out
+    needed = _needed_for_evaluate(groups) if evaluate else {g.tx for g in groups}
 
     # Token ids for merges: a merge names a market, and we may hold either side.
     merge_conditions = sorted({g.condition_id for g in groups if g.kind == "MERGE"})
@@ -177,6 +200,8 @@ async def gather(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcCl
     # Which tokens to collect trades for, per transaction.
     tx_tokens: dict[str, set[str]] = defaultdict(set)
     for g in groups:
+        if g.tx not in needed:
+            continue
         if g.kind == "TRADE" and g.token_id:
             tx_tokens[g.tx].add(g.token_id)
         else:
@@ -206,6 +231,14 @@ async def gather(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcCl
 
     approximated = 0
     for g in groups:
+        if g.tx not in needed:
+            # Evaluate mode: a top-up buy we won't copy. Data API sizes are
+            # enough to track the leader's inventory for proportional exits.
+            if g.kind == "TRADE" and g.token_id:
+                out.events.append(LeaderEvent("TRADE", g.ts, 0, 0, g.tx, g.condition_id,
+                                              token_id=g.token_id, side=g.side,
+                                              shares=g.shares, usdc=g.usdc))
+            continue
         data = tx_data.get(g.tx)
         if data is None:
             continue
@@ -258,10 +291,11 @@ async def gather(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcCl
     return out
 
 
-def summarize(wallet: str, cfg: Config, inputs: Inputs) -> BacktestResult:
+def summarize(wallet: str, cfg: Config, inputs: Inputs, evaluate: bool = False) -> BacktestResult:
     bt = cfg.backtest
     runs = simulate(inputs.events, inputs.markets, inputs.finals, inputs.marks, cfg.paper,
-                    list(bt.latencies_s), bt.fill_window_s, inputs.end_ts)
+                    list(bt.latencies_s), bt.fill_window_s, inputs.end_ts,
+                    evaluate=evaluate, stake_usd=bt.evaluate_stake_usd)
     trades = [e for e in inputs.events if e.kind == "TRADE"]
     buys = [e for e in trades if e.side == BUY]
     return BacktestResult(
@@ -270,27 +304,38 @@ def summarize(wallet: str, cfg: Config, inputs: Inputs) -> BacktestResult:
         leader_merges=sum(1 for e in inputs.events if e.kind == "MERGE"),
         leader_buy_usdc=sum(e.usdc for e in buys), truncated=inputs.truncated,
         first_event_ts=min((e.ts for e in inputs.events), default=None), runs=runs,
-        caveats=list(CAVEATS), generated_at=time.time(), notes=inputs.notes,
+        caveats=list(CAVEATS) + (EVALUATE_CAVEATS if evaluate else []),
+        generated_at=time.time(), notes=inputs.notes, mode="evaluate" if evaluate else "rules",
     )
+
+
+EVALUATE_CAVEATS = [
+    "Evaluate mode ignores your risk limits on purpose: it bets a fixed stake on every market "
+    "the leader entered, to judge the wallet on as many separate bets as possible.",
+    "The 95% range is a rough guide: bet outcomes aren't independent when one event drives "
+    "several markets, and a few big wins can dominate the average.",
+]
 
 
 def save(store: Store, result: BacktestResult) -> None:
     store.conn.execute(
-        "INSERT INTO backtests(wallet, created_at, data) VALUES(?, ?, ?) ON CONFLICT(wallet) "
-        "DO UPDATE SET created_at = excluded.created_at, data = excluded.data",
-        (result.wallet, result.generated_at, json.dumps(result.as_dict())),
+        "INSERT INTO backtest_results(wallet, mode, created_at, data) VALUES(?, ?, ?, ?) "
+        "ON CONFLICT(wallet, mode) DO UPDATE SET created_at = excluded.created_at, "
+        "data = excluded.data",
+        (result.wallet, result.mode, result.generated_at, json.dumps(result.as_dict())),
     )
 
 
-def load(store: Store, wallet: str) -> dict[str, Any] | None:
-    row = store.q1("SELECT data FROM backtests WHERE wallet = ?", (wallet.lower(),))
+def load(store: Store, wallet: str, mode: str = "rules") -> dict[str, Any] | None:
+    row = store.q1("SELECT data FROM backtest_results WHERE wallet = ? AND mode = ?",
+                   (wallet.lower(), mode))
     return json.loads(row["data"]) if row else None
 
 
 async def run_backtest(wallet: str, cfg: Config, client: AsyncPublicClient, rpc: RpcClient,
-                       store: Store, markets: MarketCache,
-                       progress: Progress | None = None) -> BacktestResult:
-    inputs = await gather(wallet, cfg, client, rpc, store, markets, progress)
-    result = summarize(wallet, cfg, inputs)
+                       store: Store, markets: MarketCache, progress: Progress | None = None,
+                       evaluate: bool = False) -> BacktestResult:
+    inputs = await gather(wallet, cfg, client, rpc, store, markets, progress, evaluate=evaluate)
+    result = summarize(wallet, cfg, inputs, evaluate=evaluate)
     save(store, result)
     return result

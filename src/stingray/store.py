@@ -155,11 +155,15 @@ CREATE TABLE IF NOT EXISTS bt_tx (
     data TEXT NOT NULL
 );
 
--- Latest backtest result per wallet.
-CREATE TABLE IF NOT EXISTS backtests (
-    wallet TEXT PRIMARY KEY,
+-- Latest backtest result per wallet and mode ("rules" or "evaluate").
+-- Replaces the earlier single-mode `backtests` cache.
+DROP TABLE IF EXISTS backtests;
+CREATE TABLE IF NOT EXISTS backtest_results (
+    wallet TEXT NOT NULL,
+    mode TEXT NOT NULL,
     created_at REAL NOT NULL,
-    data TEXT NOT NULL
+    data TEXT NOT NULL,
+    PRIMARY KEY (wallet, mode)
 );
 
 CREATE TABLE IF NOT EXISTS marks (
