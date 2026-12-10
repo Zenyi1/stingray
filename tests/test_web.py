@@ -150,3 +150,50 @@ async def test_password_required_when_set(env):
 def test_is_loopback():
     assert is_loopback("127.0.0.1") and is_loopback("::1") and is_loopback("localhost")
     assert not is_loopback("0.0.0.0") and not is_loopback("fly-local-6pn")
+
+
+async def test_backtest_runs_in_background_and_stores_result(env):
+    import asyncio
+
+    from stingray.backtest import BacktestResult, RunResult
+    from stingray.backtest_data import save
+
+    async def runner(address, progress):
+        progress("Reading trades on Polygon", 1, 2)
+        await asyncio.sleep(0.05)
+        save(env.store, BacktestResult(wallet=address, days=30, start_ts=0, end_ts=1, leader_buys=3,
+                                       leader_sells=0, leader_merges=0, leader_buy_usdc=100.0,
+                                       truncated=False, runs=[RunResult("shadow", None)],
+                                       caveats=["c"], generated_at=1.0))
+
+    env.app.backtest_runner = runner
+    assert (await (await env.client.get(f"/api/backtest/{A}")).json())["status"] == "idle"
+    started = await (await env.client.post(f"/api/backtest/{A}")).json()
+    assert started["status"] == "running"
+    for _ in range(50):
+        state = await (await env.client.get(f"/api/backtest/{A}")).json()
+        if state["status"] != "running":
+            break
+        await asyncio.sleep(0.02)
+    assert state["status"] == "done"
+    assert state["result"]["leader_buys"] == 3 and state["result"]["runs"][0]["label"] == "shadow"
+
+
+async def test_backtest_error_is_reported(env):
+    async def runner(address, progress):
+        raise RuntimeError("rpc down")
+
+    import asyncio
+
+    env.app.backtest_runner = runner
+    await env.client.post(f"/api/backtest/{B}")
+    for _ in range(50):
+        state = await (await env.client.get(f"/api/backtest/{B}")).json()
+        if state["status"] != "running":
+            break
+        await asyncio.sleep(0.02)
+    assert state["status"] == "error" and "rpc down" in state["error"]
+
+
+async def test_backtest_rejects_bad_address(env):
+    assert (await env.client.post("/api/backtest/0x12")).status == 400

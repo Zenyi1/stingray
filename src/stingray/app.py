@@ -8,6 +8,7 @@ import time
 
 from polymarket import AsyncPublicClient
 
+from .backtest_data import run_backtest
 from .chain import ChainWatcher, RpcClient
 from .config import Config
 from .leaders import Scanner
@@ -51,8 +52,11 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
                 log.error("web UI not started: host %s is reachable from outside, so set "
                           "STINGRAY_UI_PASSWORD (or ui.password)", cfg.ui.host)
             else:
+                async def backtest(address: str, progress) -> object:  # type: ignore[no-untyped-def]
+                    return await run_backtest(address, cfg, client, rpc, store, markets, progress)
+
                 web_app = WebApp(cfg, store, scanner, on_leaders_changed=watcher.refresh_leaders,
-                                 status=status)
+                                 status=status, backtest=backtest)
                 runner = await web_app.start()
 
         async def consume() -> None:
