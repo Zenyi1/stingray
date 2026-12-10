@@ -1,0 +1,506 @@
+"""Wallet backtest: what would copying this wallet actually have earned?
+
+This replays a leader's past trades through the same sizing and risk rules as
+the live paper engine, and prices every copy as honestly as the data allows.
+
+Honesty rules (the reason this module exists):
+
+1. Leader trades are exact. They come from the on-chain ``OrderFilled`` events
+   in each trade's transaction receipt, not from rounded API numbers.
+2. A copy never fills at a price nobody traded at. Historical order books
+   don't exist, so a copy placed ``latency`` seconds after the leader's block
+   fills only against *real taker trades in the same token* that happened at
+   or after that moment (within ``fill_window_s``). A taker BUY at price p
+   shows what an ask cost then; a taker SELL shows what a bid paid. If nobody
+   traded that token in the window, the copy is recorded as unfilled
+   ("no_trades_to_fill"), never priced by guesswork.
+3. The slippage cap applies: a buy only fills at or below the leader's price
+   + ``max_slippage``; an exit at or above the leader's price minus
+   ``max_sell_slippage``. That's what our fill-and-kill orders would do.
+4. Every copy is a taker order and pays the market's taker fee
+   (shares x rate x (p(1-p))^exponent), per fill.
+5. What can't be known is reported, not hidden: unfilled copies, positions
+   still open at the end (marked at today's mid-price and reported separately
+   as unrealized), and how many copies could be priced at all.
+
+Known approximations (also listed in every report):
+- The first real trade after the copy moment stands in for the order book at
+  that moment; later trades in the window add depth. Our own order is assumed
+  not to move the price (true for small sizes like $20, not for $10k).
+- Fee schedules and order-size minimums are today's; they may have been
+  different in the past.
+- Capital isn't capped at the paper starting cash: the report shows the peak
+  capital the copies needed instead, and ROI is measured against that peak.
+
+The simulator is pure (no network): ``backtest_data.py`` gathers the inputs.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from .config import PaperConfig
+from .models import BUY, SELL, MarketInfo, taker_fee
+from .sim import round_to_tick
+
+EPS = 1e-9
+SHARE_STEP = 0.01  # CLOB sizes have 2 decimals
+MIN_ORDER_USD = 1.0  # same floor as the paper engine
+
+
+# --------------------------------------------------------------------- inputs
+
+
+@dataclass(frozen=True)
+class TapeTrade:
+    """A real taker trade in one token, taken from its on-chain OrderFilled row.
+
+    ``side`` is the taker's side, ``price`` the taker's average price.
+    """
+
+    ts: int
+    block: int
+    log_index: int
+    side: str
+    shares: float
+    price: float
+
+
+@dataclass
+class LeaderEvent:
+    """One thing the leader did that a copier reacts to.
+
+    TRADE: the leader's fills for one token and side in one transaction.
+    MERGE: the leader turned YES+NO back into cash, i.e. exited the market.
+    ``tapes`` holds the real taker trades that followed, per token.
+    """
+
+    kind: str  # "TRADE" | "MERGE"
+    ts: int
+    block: int
+    log_index: int
+    tx_hash: str
+    condition_id: str
+    token_id: str | None = None
+    side: str | None = None
+    shares: float = 0.0
+    usdc: float = 0.0
+    tapes: dict[str, list[TapeTrade]] = field(default_factory=dict)
+
+    @property
+    def price(self) -> float:
+        return self.usdc / self.shares if self.shares > EPS else 0.0
+
+
+# -------------------------------------------------------------------- outputs
+
+
+@dataclass
+class CopyRecord:
+    """What our copy did for one leader event, in one run."""
+
+    ts: int
+    kind: str
+    side: str
+    token_id: str
+    title: str | None
+    outcome: str | None
+    leader_price: float | None
+    leader_usdc: float
+    status: str  # filled | partial | skipped | settled
+    reason: str | None = None
+    shares: float = 0.0
+    avg_price: float | None = None
+    fee: float = 0.0
+    realized_pnl: float | None = None
+    fill_lag_s: float | None = None  # leader's block -> first real trade we filled against
+
+
+@dataclass
+class RunResult:
+    label: str  # "shadow" or e.g. "2s"
+    latency_s: float | None
+    buys_copied: int = 0
+    buys_partial: int = 0
+    buys_skipped: int = 0
+    exits_mirrored: int = 0
+    exits_unfilled: int = 0
+    skip_reasons: dict[str, int] = field(default_factory=dict)
+    invested: float = 0.0  # USDC spent on buys, fees included
+    fees: float = 0.0
+    realized_pnl: float = 0.0
+    unrealized_pnl: float = 0.0
+    total_pnl: float = 0.0
+    peak_capital: float = 0.0
+    roi: float | None = None  # total_pnl / peak_capital
+    open_positions: int = 0
+    unpriced_open: int = 0  # still open and no mid-price to mark them at
+    buy_slippage_c: float | None = None  # mean (our avg price - leader price), cents
+    copies: list[CopyRecord] = field(default_factory=list)
+
+
+@dataclass
+class BacktestResult:
+    wallet: str
+    days: int
+    start_ts: int
+    end_ts: int
+    leader_buys: int
+    leader_sells: int
+    leader_merges: int
+    leader_buy_usdc: float
+    truncated: bool
+    runs: list[RunResult]
+    caveats: list[str]
+    generated_at: float
+    notes: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+CAVEATS = [
+    "Copies fill only against real trades that happened after the copy delay; "
+    "the first such trade stands in for the order book at that moment.",
+    "Our own order is assumed not to move the price (fine for small sizes).",
+    "Today's fee schedules and order-size minimums are applied to past trades.",
+    "Capital isn't capped: ROI is measured against the peak capital the copies needed.",
+    "Positions still open are marked at today's mid-price and shown as unrealized.",
+    "Past results on wallets picked for their past profit overstate the future: "
+    "check the latest weeks separately before trusting a wallet.",
+]
+
+
+# ------------------------------------------------------------------ simulator
+
+
+def _floor_shares(x: float) -> float:
+    return math.floor(x / SHARE_STEP + 1e-7) * SHARE_STEP
+
+
+def _iso_ts(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except ValueError:
+        return None
+
+
+def _day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+
+
+@dataclass
+class _Position:
+    token_id: str
+    condition_id: str
+    shares: float = 0.0
+    cost: float = 0.0  # USDC paid incl. fees, for the shares still held
+
+
+def fill_from_tape(
+    tape: list[TapeTrade],
+    side: str,
+    after_ts: float,
+    window_s: float,
+    limit: float,
+    *,
+    budget_usd: float | None = None,
+    shares: float | None = None,
+    min_block: int = 0,
+) -> list[tuple[float, float, int]]:
+    """Fill a fill-and-kill order against real taker trades.
+
+    Uses taker trades on ``side`` from ``after_ts`` to ``after_ts + window_s``
+    (and strictly after ``min_block``, so never in the leader's own block).
+    Trades are consumed in order while their price respects ``limit``; the
+    first trade beyond the limit ends the fill, because the market has moved
+    past what our order accepts. Returns ``[(price, shares, ts), ...]``.
+    """
+    is_buy = side == BUY
+    fills: list[tuple[float, float, int]] = []
+    spent = got = 0.0
+    for t in tape:
+        if t.side != side or t.block <= min_block or t.ts < after_ts:
+            continue
+        if t.ts > after_ts + window_s:
+            break
+        if (is_buy and t.price > limit + EPS) or (not is_buy and t.price < limit - EPS):
+            break
+        if budget_usd is not None:
+            take = _floor_shares(min(t.shares, (budget_usd - spent) / t.price))
+        else:
+            take = _floor_shares(min(t.shares, (shares or 0.0) - got))
+        if take <= EPS:
+            break
+        fills.append((t.price, take, t.ts))
+        spent += take * t.price
+        got += take
+    return fills
+
+
+class _Book:
+    """One simulated copier: shadow (ideal) or realistic at a given latency."""
+
+    def __init__(self, label: str, latency_s: float | None, cfg: PaperConfig, window_s: float,
+                 markets: dict[str, MarketInfo]):
+        self.r = RunResult(label=label, latency_s=latency_s)
+        self.latency = latency_s
+        self.cfg = cfg
+        self.window = window_s
+        self.markets = markets
+        self.positions: dict[str, _Position] = {}
+        self.buys_per_day: Counter[str] = Counter()
+        self.deployed = 0.0  # cost basis currently tied up in open positions
+        self.skips: Counter[str] = Counter()
+        self.slippage: list[float] = []
+
+    # -- helpers ----------------------------------------------------------
+
+    @property
+    def is_shadow(self) -> bool:
+        return self.latency is None
+
+    def _record(self, ev: LeaderEvent, token: str, side: str, status: str, **kw: Any) -> CopyRecord:
+        m = self.markets.get(token)
+        rec = CopyRecord(ts=ev.ts, kind=ev.kind, side=side, token_id=token,
+                         title=m.title if m else None, outcome=m.outcome if m else None,
+                         leader_price=ev.price if ev.kind == "TRADE" else None,
+                         leader_usdc=ev.usdc, status=status, **kw)
+        self.r.copies.append(rec)
+        return rec
+
+    def _skip(self, ev: LeaderEvent, reason: str) -> None:
+        self.skips[reason] += 1
+        self.r.buys_skipped += 1
+        self._record(ev, ev.token_id or "", BUY, "skipped", reason=reason)
+
+    def _exposure(self, condition_id: str) -> float:
+        return sum(p.cost for p in self.positions.values()
+                   if p.condition_id == condition_id and p.shares > EPS)
+
+    def _deploy(self, delta: float) -> None:
+        self.deployed = max(self.deployed + delta, 0.0)
+        self.r.peak_capital = max(self.r.peak_capital, self.deployed)
+
+    def _close(self, pos: _Position, shares: float, proceeds: float) -> float:
+        """Remove shares at average cost; returns realized PnL."""
+        shares = min(shares, pos.shares)
+        cost_out = pos.cost * (shares / pos.shares) if pos.shares > EPS else 0.0
+        pos.shares -= shares
+        pos.cost -= cost_out
+        if pos.shares <= EPS:
+            pos.shares = pos.cost = 0.0
+        self._deploy(-cost_out)
+        pnl = proceeds - cost_out
+        self.r.realized_pnl += pnl
+        return pnl
+
+    # -- settlement -------------------------------------------------------
+
+    def settle_closed(self, now_ts: float, finals: dict[str, float]) -> None:
+        """Pay out positions whose market closed (and resolved) before ``now_ts``."""
+        for token, pos in self.positions.items():
+            if pos.shares <= EPS or token not in finals:
+                continue
+            m = self.markets.get(token)
+            closed = _iso_ts(m.closed_time) if m else None
+            if closed is not None and closed <= now_ts:
+                self._settle(token, pos, finals[token], closed)
+
+    def _settle(self, token: str, pos: _Position, final: float, ts: float) -> None:
+        shares = pos.shares
+        pnl = self._close(pos, shares, shares * final)
+        m = self.markets.get(token)
+        self.r.copies.append(CopyRecord(
+            ts=int(ts), kind="SETTLE", side=SELL, token_id=token,
+            title=m.title if m else None, outcome=m.outcome if m else None,
+            leader_price=None, leader_usdc=0.0, status="settled",
+            shares=shares, avg_price=final, realized_pnl=pnl))
+
+    def finish(self, end_ts: float, finals: dict[str, float], marks: dict[str, float]) -> RunResult:
+        for token, pos in self.positions.items():
+            if pos.shares <= EPS:
+                continue
+            if token in finals:
+                m = self.markets.get(token)
+                closed = _iso_ts(m.closed_time) if m else None
+                self._settle(token, pos, finals[token], closed or end_ts)
+            else:
+                self.r.open_positions += 1
+                mark = marks.get(token)
+                if mark is None:
+                    self.r.unpriced_open += 1
+                    mark = pos.cost / pos.shares  # no market price: count it at cost, flagged
+                self.r.unrealized_pnl += pos.shares * mark - pos.cost
+        r = self.r
+        r.total_pnl = r.realized_pnl + r.unrealized_pnl
+        r.roi = r.total_pnl / r.peak_capital if r.peak_capital > EPS else None
+        r.skip_reasons = dict(self.skips.most_common())
+        r.buy_slippage_c = (sum(self.slippage) / len(self.slippage)) if self.slippage else None
+        return r
+
+    # -- leader actions ---------------------------------------------------
+
+    def on_buy(self, ev: LeaderEvent) -> None:
+        cfg, token = self.cfg, ev.token_id or ""
+        m = self.markets.get(token)
+        price = ev.price
+        if m is None:
+            return self._skip(ev, "unknown_market")
+        if ev.usdc < cfg.min_leader_trade_usd:
+            return self._skip(ev, "leader_trade_too_small")
+        if not (cfg.min_price <= price <= cfg.max_price):
+            return self._skip(ev, "price_out_of_range")
+        if cfg.skip_delayed_markets and m.seconds_delay > 0:
+            return self._skip(ev, "delayed_market")
+        held_opposite = m.opposite_token_id and (
+            self.positions.get(m.opposite_token_id, _Position("", "")).shares > EPS)
+        if held_opposite:
+            return self._skip(ev, "holding_opposite_side")
+        if self.buys_per_day[_day(ev.ts)] >= cfg.max_buys_per_leader_per_day:
+            return self._skip(ev, "daily_cap")
+        target = cfg.fixed_usd if cfg.sizing_mode == "fixed" else ev.usdc * cfg.proportional_ratio
+        budget = min(target, cfg.max_usd_per_market - self._exposure(m.condition_id))
+        if budget < MIN_ORDER_USD:
+            return self._skip(ev, "market_cap")
+        fee_rate = m.fee_rate if m.fees_enabled else 0.0
+
+        if self.is_shadow:
+            # Same order-size rule as the realistic copier, at the leader's price.
+            if budget / price < m.min_order_size:
+                return self._skip(ev, "below_min_size")
+            fills = [(price, _floor_shares(budget / price), ev.ts)]
+        else:
+            limit = round_to_tick(min(price + cfg.max_slippage, 1 - m.tick_size), m.tick_size, up=False)
+            if budget / limit < m.min_order_size:
+                return self._skip(ev, "below_min_size")
+            tape = ev.tapes.get(token, [])
+            assert self.latency is not None
+            fills = fill_from_tape(tape, BUY, ev.ts + self.latency, self.window, limit,
+                                   budget_usd=budget, min_block=ev.block)
+            if not fills:
+                # Distinguish "price ran away" from "nobody traded at all".
+                seen = [t for t in tape if t.side == BUY and t.block > ev.block
+                        and ev.ts + self.latency <= t.ts <= ev.ts + self.latency + self.window]
+                return self._skip(ev, "price_moved_past_limit" if seen else "no_trades_to_fill")
+
+        # A fill-and-kill order may fill partly; only the order itself has to
+        # meet the minimum size, which was checked above.
+        shares = sum(s for _, s, _ in fills)
+        if shares <= EPS:
+            return self._skip(ev, "below_min_size")
+        gross = sum(p * s for p, s, _ in fills)
+        fee = sum(taker_fee(s, p, fee_rate, m.fee_exponent) for p, s, _ in fills)
+        pos = self.positions.setdefault(token, _Position(token, m.condition_id))
+        pos.shares += shares
+        pos.cost += gross + fee
+        self._deploy(gross + fee)
+        self.buys_per_day[_day(ev.ts)] += 1
+        self.r.invested += gross + fee
+        self.r.fees += fee
+        avg = gross / shares
+        status = "filled" if gross >= budget * 0.99 else "partial"
+        self.r.buys_copied += 1
+        if status == "partial":
+            self.r.buys_partial += 1
+        if not self.is_shadow:
+            self.slippage.append((avg - price) * 100)
+        self._record(ev, token, BUY, status, shares=shares, avg_price=avg, fee=fee,
+                     fill_lag_s=fills[0][2] - ev.ts)
+
+    def _exit(self, ev: LeaderEvent, token: str, qty: float, limit: float,
+              ideal_price: float | None) -> None:
+        pos = self.positions[token]
+        m = self.markets.get(token)
+        fee_rate = m.fee_rate if m and m.fees_enabled else 0.0
+        exponent = m.fee_exponent if m else 1.0
+        if self.is_shadow and ideal_price is not None:
+            fills = [(ideal_price, qty, ev.ts)]
+        else:
+            latency = self.latency or 0.0
+            fills = fill_from_tape(ev.tapes.get(token, []), SELL, ev.ts + latency, self.window,
+                                   limit, shares=qty, min_block=ev.block)
+        if not fills:
+            self.r.exits_unfilled += 1
+            self._record(ev, token, SELL, "skipped", reason="no_exit_fill")
+            return
+        sold = sum(s for _, s, _ in fills)
+        gross = sum(p * s for p, s, _ in fills)
+        fee = sum(taker_fee(s, p, fee_rate, exponent) for p, s, _ in fills)
+        self.r.fees += fee
+        pnl = self._close(pos, sold, gross - fee)
+        self.r.exits_mirrored += 1
+        self._record(ev, token, SELL, "filled" if sold >= qty - 0.011 else "partial",
+                     shares=sold, avg_price=gross / sold, fee=fee, realized_pnl=pnl,
+                     fill_lag_s=fills[0][2] - ev.ts)
+
+    def on_sell(self, ev: LeaderEvent, tracked_before: float) -> None:
+        token = ev.token_id or ""
+        pos = self.positions.get(token)
+        if pos is None or pos.shares <= EPS:
+            return  # nothing copied, nothing to mirror
+        m = self.markets.get(token)
+        min_size = m.min_order_size if m else 5.0
+        # Same rule as the paper engine: sell the fraction of our position that
+        # the leader sold of the inventory we watched them build.
+        frac = 1.0 if tracked_before <= EPS else min(1.0, ev.shares / tracked_before)
+        qty = pos.shares * frac
+        if qty < min_size or pos.shares - qty < min_size:
+            qty = pos.shares
+        if qty < min_size:
+            self.r.exits_unfilled += 1
+            self._record(ev, token, SELL, "skipped", reason="below_min_size")
+            return
+        tick = m.tick_size if m else 0.01
+        limit = round_to_tick(max(ev.price - self.cfg.max_sell_slippage, tick), tick, up=True)
+        self._exit(ev, token, qty, limit, ideal_price=ev.price)
+
+    def on_merge(self, ev: LeaderEvent) -> None:
+        # The leader cashed out of this market entirely; we sell whatever we
+        # hold in it into real bids. There's no single leader price for one
+        # side of a merge, so even the shadow copier sells at observed bids.
+        for token, pos in list(self.positions.items()):
+            if pos.condition_id != ev.condition_id or pos.shares <= EPS:
+                continue
+            m = self.markets.get(token)
+            tick = m.tick_size if m else 0.01
+            self._exit(ev, token, pos.shares, tick, ideal_price=None)
+
+
+def simulate(
+    events: list[LeaderEvent],
+    markets: dict[str, MarketInfo],
+    finals: dict[str, float],
+    marks: dict[str, float],
+    cfg: PaperConfig,
+    latencies_s: list[float],
+    window_s: float,
+    end_ts: float,
+) -> list[RunResult]:
+    """Run the shadow copier and one realistic copier per latency over the same events."""
+    books = [_Book("shadow", None, cfg, window_s, markets)]
+    books += [_Book(f"{lat:g}s", lat, cfg, window_s, markets) for lat in latencies_s]
+    leader_inventory: dict[str, float] = defaultdict(float)
+    for ev in sorted(events, key=lambda e: (e.block, e.log_index)):
+        for book in books:
+            book.settle_closed(ev.ts, finals)
+        if ev.kind == "MERGE":
+            for book in books:
+                book.on_merge(ev)
+            continue
+        token = ev.token_id or ""
+        tracked_before = leader_inventory[token]
+        leader_inventory[token] = max(
+            tracked_before + (ev.shares if ev.side == BUY else -ev.shares), 0.0)
+        for book in books:
+            if ev.side == BUY:
+                book.on_buy(ev)
+            else:
+                book.on_sell(ev, tracked_before)
+    return [book.finish(end_ts, finals, marks) for book in books]
