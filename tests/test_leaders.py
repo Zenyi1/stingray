@@ -88,8 +88,33 @@ def test_caution_labels():
     s = score(pnl_concentration=0.8)
     assert s.verdict == "caution" and s.label == "One big bet"
     assert score(sample_markets=3).verdict == "caution"
-    sports = score(delayed_share=0.7)
-    assert sports.verdict == "caution" and sports.label == "Sports bettor"
+
+
+
+def test_sports_is_information_only():
+    s = score(delayed_share=0.9)
+    assert s.verdict == "copyable" and s.label == "Copyable"
+    assert [(f["code"], f["severity"]) for f in s.flags] == [("sports", "info")]
+    # Alongside a real flag, the label comes from the real flag.
+    s = score(delayed_share=0.9, pnl_concentration=0.8)
+    assert s.verdict == "caution" and s.label == "One big bet"
+
+
+def test_cached_scores_get_current_labels():
+    import json
+    import time
+
+    from stingray.leaders import Scanner
+    from stingray.store import Store
+
+    store = Store(":memory:")
+    old = score(delayed_share=0.9)
+    old.verdict, old.label = "caution", "Sports bettor"  # as stored under the old rule
+    old.flags[0]["severity"] = "caution"
+    store.conn.execute("INSERT INTO wallet_scores(wallet, period, data, scanned_at) VALUES(?,?,?,?)",
+                       (old.wallet, "month", json.dumps(old.as_dict()), time.time()))
+    cached = Scanner(store, client=None, cfg=ScanConfig()).cached(old.wallet, "month")
+    assert cached.verdict == "copyable" and cached.flags[0]["severity"] == "info"
 
 
 def test_roundtrip_through_dict():

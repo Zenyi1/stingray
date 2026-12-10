@@ -7,7 +7,7 @@ export type FollowState = 'following' | 'exiting' | null;
 export interface Flag {
   code: string;
   label: string;
-  severity: 'avoid' | 'caution';
+  severity: 'avoid' | 'caution' | 'info'; // info: context only, never changes the verdict
   detail: string;
 }
 

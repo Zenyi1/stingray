@@ -150,9 +150,10 @@ export default function LeaderboardPage() {
       renderCell: r => (
         <VStack gap={0.5}>
           <VerdictLabel score={r.score} />
-          {r.score?.flags[0] && (
+          {r.score && r.score.verdict !== 'copyable' && r.score.flags[0] && (
+            // The reason behind the label; info-only notes live in the panel.
             <Text type="supporting" color="secondary" maxLines={1}>
-              {r.score.flags[0].detail}
+              {r.score.flags.find(f => f.severity !== 'info')?.detail}
               {r.score.flags.length > 1 ? ` (+${r.score.flags.length - 1} more)` : ''}
             </Text>
           )}

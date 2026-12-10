@@ -30,6 +30,7 @@ WINDOW_DAYS = {"day": 1, "week": 7, "month": 30, "all": None}
 
 # Flag code -> (label, severity). "avoid": the edge won't survive copying.
 # "caution": copyable, but the track record is thin or lumpy.
+# "info": context only; never changes the verdict.
 FLAGS: dict[str, tuple[str, str]] = {
     "market_maker": ("Market maker", "avoid"),
     "hf_bot": ("High-frequency bot", "avoid"),
@@ -37,7 +38,9 @@ FLAGS: dict[str, tuple[str, str]] = {
     "scalper": ("Scalper", "avoid"),
     "inactive": ("Inactive", "avoid"),
     "unprofitable": ("Not profitable", "avoid"),
-    "sports": ("Sports bettor", "caution"),
+    # Info only: the market data showed sports order delays are 1 s, small next
+    # to our ~2 s copy delay, so trading sports isn't a reason for caution.
+    "sports": ("Sports bettor", "info"),
     "one_big_bet": ("One big bet", "caution"),
     "few_markets": ("Few markets", "caution"),
     "small_trades": ("Small trades", "caution"),
@@ -173,8 +176,8 @@ def classify(s: WalletScore, cfg: ScanConfig) -> None:
     if s.pnl <= 0:
         add("unprofitable", f"PnL ${s.pnl:,.0f} this {s.window}")
     if s.delayed_share is not None and s.delayed_share > cfg.max_delayed_share:
-        add("sports", f"{s.delayed_share:.0%} of recent markets are sports "
-                      "(in-game markets delay orders; the bot skips those)")
+        add("sports", f"{s.delayed_share:.0%} of recent markets are sports (markets with an "
+                      "order delay are skipped by default: paper.skip_delayed_markets)")
     if s.pnl_concentration is not None and s.pnl_concentration > cfg.max_pnl_concentration:
         add("one_big_bet", f"one position = {s.pnl_concentration:.0%} of profit")
     if s.sample_markets < cfg.min_markets:
@@ -183,9 +186,11 @@ def classify(s: WalletScore, cfg: ScanConfig) -> None:
         add("small_trades", f"median trade ${s.median_trade_usd:,.0f}")
 
     s.flags = [dict(code=c, label=FLAGS[c][0], severity=FLAGS[c][1], detail=d) for c, d in flags]
-    severities = {f["severity"] for f in s.flags}
+    # Info flags are listed but never change the verdict or the main label.
+    ranked = [f for f in s.flags if f["severity"] != "info"]
+    severities = {f["severity"] for f in ranked}
     s.verdict = "avoid" if "avoid" in severities else "caution" if severities else "copyable"
-    s.label = s.flags[0]["label"] if s.flags else "Copyable"
+    s.label = ranked[0]["label"] if ranked else "Copyable"
 
 
 # Kept for callers/tests that use the older name.
@@ -335,7 +340,13 @@ class Scanner:
     def cached(self, wallet: str, window: str) -> WalletScore | None:
         row = self.store.q1("SELECT data FROM wallet_scores WHERE wallet = ? AND period = ?",
                             (wallet.lower(), window))
-        return WalletScore.from_dict(json.loads(row["data"])) if row else None
+        if row is None:
+            return None
+        # Re-apply today's labelling rules to the stored stats, so a rule change
+        # shows up immediately instead of after the next re-analysis.
+        score = WalletScore.from_dict(json.loads(row["data"]))
+        classify(score, self.cfg)
+        return score
 
     def _save(self, s: WalletScore) -> None:
         self.store.conn.execute(

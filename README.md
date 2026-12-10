@@ -176,7 +176,7 @@ reasons behind it:
 | Avoid | **Short-term crypto bot** | Mostly 5–15 minute crypto up/down markets, where speed is the edge. |
 | Avoid | **Scalper** | Most exits within an hour of buying, so the move is over before you copy it. |
 | Avoid | **Inactive** / **Not profitable** | No trades in 14 days, or no profit in the chosen period. |
-| Caution | **Sports bettor** | Mostly sports. In-game markets delay orders and the bot skips those. |
+| Info | **Sports bettor** | Mostly sports. Shown for context only; it doesn't change the verdict. Sports order delays seen so far are 1 s, small next to the ~2 s copy delay. Markets with a delay are still skipped by default (`paper.skip_delayed_markets`). |
 | Caution | **One big bet** / **Few markets** / **Small trades** | Thin or lumpy track record. |
 | Copyable | | None of the above. Its edge should survive a ~2 s copy delay. |
 

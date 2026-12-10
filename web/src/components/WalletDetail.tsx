@@ -67,7 +67,10 @@ export function WalletDetail({score, following, onFollow, onUnfollow, onClose}: 
               key={flag.code}
               align="first-line"
               startContent={
-                <StatusDot variant={flag.severity === 'avoid' ? 'error' : 'warning'} label={flag.severity} />
+                <StatusDot
+                  variant={flag.severity === 'avoid' ? 'error' : flag.severity === 'caution' ? 'warning' : 'neutral'}
+                  label={flag.severity === 'info' ? 'for information' : flag.severity}
+                />
               }
               label={flag.label}
               description={<Text type="supporting">{flag.detail}</Text>}
