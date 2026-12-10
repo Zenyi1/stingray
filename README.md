@@ -100,6 +100,7 @@ edit it. Every key is documented there.
 | `stingray init` | Create the database and the two $1,000 paper accounts (`run` also does this) |
 | `stingray leaders scan [--window W] [--top N] [--save K]` | Label leaderboard wallets in the terminal; optionally follow the best K copyable ones |
 | `stingray leaders list` / `add ADDR [--label L]` / `remove` / `enable` / `disable` | Manage followed wallets. Changes are picked up by a running bot within 30 s |
+| `stingray backtest ADDR [--days N] [--latency 2,10,30] [--json]` | Replay a wallet's past trades as if copied |
 | `stingray report [--json]` | PnL per book and leader, latency, slippage, skip reasons, open positions |
 
 ## Web UI
@@ -124,6 +125,44 @@ up and follow its rules: start pages from Astryx templates, use components and
 tokens instead of raw HTML and CSS, and run `npx astryx doctor --built .`
 before shipping. After upgrading Astryx, refresh it with
 `npx astryx upgrade --from <old version> --apply`.
+
+## Backtesting a wallet
+
+Before following a wallet, check what copying it would actually have
+earned. Open it in the Leaderboard tab and click **Backtest last 30 days**,
+or from the terminal:
+
+```bash
+uv run stingray backtest 0x492442eab586f242b53bda933fd5de859c8a3782 --days 30 --latency 2,10,30
+```
+
+It replays the wallet's real trades through your paper rules (sizing,
+caps, filters) and reports, for an ideal copier at the leader's exact
+price and for each copy delay: what was copied, fees, realized and
+unrealized profit, return per dollar invested, and peak capital.
+
+How it prices copies, and why you can trust the direction of the result:
+
+- **Leader trades are exact**: taken from each transaction's on-chain fills.
+- **Copies are priced from what really traded next.** Historical order
+  books don't exist, so a copy placed N seconds after the leader fills at
+  the price of the first real trade in that market after the delay, if it's
+  within your slippage cap. If the price ran past the cap, the copy is missed.
+- **No dodging losers.** If nobody traded our way after the delay (typical
+  when the price falls after a buy), the copy still fills, at an estimate
+  a tick worse than the leader's price, and is counted as "estimated".
+  Skipping those would quietly drop exactly the losing trades.
+- **Fill size never depends on later volume.** Our small order is assumed
+  to fill in full at the first traded price. Sizing it by how much others
+  traded afterwards would leak the future (few buyers after a losing bet).
+- **Fees**: every copy pays the market's taker fee.
+- **Fair comparison**: every copier attempts exactly the same trades, so
+  "cost of copying" is purely delay and worse prices.
+
+Read the result with its caveats (shown with every report): today's fee
+schedules are applied to past trades, large sizes would move prices, and a
+wallet chosen for its past profit will usually do worse in the future.
+A busy wallet's newest 400 trades may cover only hours; the report says so.
 
 ## Wallet labels
 
@@ -205,6 +244,8 @@ src/stingray/
   sim.py      order-book walk (fill-and-kill), fees per level
   paper.py    shadow/paper copy engine, risk limits, exits, settlement
   leaders.py  wallet analysis and labels (market maker, bot, scalper, ...)
+  backtest.py backtest simulator: prices copies from real later trades
+  backtest_data.py  gathers backtest inputs from Polygon and the Data API
   web.py      web UI JSON API; serves the built UI from static/
   report.py   results summary
   store.py    SQLite schema and ledger
