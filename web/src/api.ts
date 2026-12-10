@@ -110,6 +110,56 @@ export interface Report {
   open_positions: OpenPosition[];
 }
 
+/** One simulated copier in a backtest: the ideal baseline, or a copy delay. */
+export interface BacktestRun {
+  label: string; // "shadow" or e.g. "2s"
+  latency_s: number | null;
+  buys_copied: number;
+  buys_skipped: number;
+  exits_mirrored: number;
+  exits_unfilled: number;
+  fills_observed: number;
+  fills_estimated: number;
+  skip_reasons: Record<string, number>;
+  invested: number;
+  fees: number;
+  realized_pnl: number;
+  unrealized_pnl: number;
+  total_pnl: number;
+  peak_capital: number;
+  roi: number | null;
+  return_on_invested: number | null;
+  open_positions: number;
+  unpriced_open: number;
+  buy_slippage_c: number | null;
+}
+
+export interface BacktestResult {
+  wallet: string;
+  days: number;
+  start_ts: number;
+  end_ts: number;
+  leader_buys: number;
+  leader_sells: number;
+  leader_merges: number;
+  leader_buy_usdc: number;
+  truncated: boolean;
+  first_event_ts: number | null;
+  runs: BacktestRun[];
+  caveats: string[];
+  notes: string[];
+  generated_at: number;
+}
+
+export interface BacktestState {
+  status: 'idle' | 'running' | 'done' | 'error';
+  stage: string | null;
+  done: number;
+  total: number;
+  error: string | null;
+  result: BacktestResult | null;
+}
+
 export interface Status {
   block: number;
   ws_connected: boolean;
@@ -144,6 +194,8 @@ export const api = {
   following: () => request<{rows: FollowingRow[]}>('/api/following'),
   report: () => request<Report>('/api/report'),
   status: () => request<Status>('/api/status'),
+  backtest: (address: string) => request<BacktestState>(`/api/backtest/${address}`),
+  startBacktest: (address: string) => request<BacktestState>(`/api/backtest/${address}`, {}),
 };
 
 export const isAddress = (value: string) => /^0x[0-9a-fA-F]{40}$/.test(value.trim());

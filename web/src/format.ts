@@ -26,6 +26,25 @@ export function percent(value: number | null | undefined): string {
   return value == null ? '–' : `${Math.round(value * 100)}%`;
 }
 
+/** Signed percent with one decimal, for returns where 4.5% vs 5.2% matters. */
+export function returnPct(value: number | null | undefined): string {
+  if (value == null) {
+    return '–';
+  }
+  const pct = value * 100;
+  return `${pct > 0.05 ? '+' : ''}${pct.toFixed(1)}%`;
+}
+
+export function plural(n: number, word: string): string {
+  return `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** "3 days", "14 hours": the span between two unix times. */
+export function span(fromTs: number, toTs: number): string {
+  const hours = Math.max(0, toTs - fromTs) / 3600;
+  return hours >= 48 ? plural(Math.round(hours / 24), 'day') : plural(Math.max(1, Math.round(hours)), 'hour');
+}
+
 export function seconds(value: number | null | undefined): string {
   return value == null ? '–' : `${value.toFixed(1)} s`;
 }

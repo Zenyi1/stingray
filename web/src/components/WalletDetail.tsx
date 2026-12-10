@@ -9,6 +9,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {VStack} from '@astryxdesign/core/VStack';
 import type {FollowState, WalletScore} from '../api';
 import {count, displayName, percent, profileUrl, usd} from '../format';
+import {BacktestSection} from './BacktestSection';
 import {FollowButton} from './FollowButton';
 import {VERDICT_MEANING, VerdictLabel} from './Verdict';
 
@@ -57,6 +58,8 @@ export function WalletDetail({score, following, onFollow, onUnfollow, onClose}: 
         size="md"
       />
 
+      <BacktestSection wallet={score.wallet} />
+
       {score.flags.length > 0 && (
         <List header={<Heading level={4}>Why</Heading>} hasDividers>
           {score.flags.map(flag => (
@@ -85,7 +88,7 @@ export function WalletDetail({score, following, onFollow, onUnfollow, onClose}: 
         <MetadataListItem label="Crypto up/down trades">{percent(score.updown_share)}</MetadataListItem>
         <MetadataListItem label="Sports markets">{percent(score.delayed_share)}</MetadataListItem>
         <MetadataListItem label="Income from rewards">
-          {score.rewards_usd ? `${usd(score.rewards_usd)} (${percent(score.rewards_share)})` : '–'}
+          {score.rewards_usd ? usd(score.rewards_usd) : '–'}
         </MetadataListItem>
         <MetadataListItem label="Biggest position's share of profit">
           {percent(score.pnl_concentration)}
