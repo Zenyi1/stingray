@@ -225,3 +225,56 @@ def test_realistic_copy_cannot_beat_the_leaders_price_on_the_same_trade():
     r = by_label(run([b], finals={YES: 1.0}))
     assert r["2s"].total_pnl < r["shadow"].total_pnl
     assert r["shadow"].return_on_invested > r["2s"].return_on_invested
+
+
+# ------------------------------------------------------------- evaluate mode
+
+
+def ev_run(events, finals=None, markets=None):
+    markets = markets or {}
+    return by_label(simulate(events, markets, finals or {}, {}, PaperConfig(), [2.0], 60.0,
+                             end_ts=T0 + 10**6, evaluate=True, stake_usd=20.0))
+
+
+def many_markets(n):
+    """n separate markets, each with its own YES token."""
+    return {f"y{i}": market(f"y{i}", condition_id=f"c{i}", opposite_token_id=f"n{i}") for i in range(n)}
+
+
+def test_evaluate_bets_once_per_market():
+    rows = [(4, BUY, 500, 0.40)]
+    chunks = [buy(0.40, dt=i * 10, rows=rows, tx=f"0x{i}") for i in range(3)]  # same market x3
+    r = ev_run(chunks, markets={YES: market(YES), NO: market(NO)})["2s"]
+    assert r.buys_copied == 1 and r.skip_reasons == {"repeat_buy_same_market": 2}
+    assert r.bets == 1 and r.invested == pytest.approx(20.0 + r.fees, abs=0.05)
+
+
+def test_evaluate_ignores_daily_cap_and_minimum_leader_size():
+    mk = many_markets(12)
+    events = [buy(0.40, shares=5, dt=i, rows=[(4, BUY, 500, 0.40)], token=f"y{i}", tx=f"0x{i}")
+              for i in range(12)]  # 12 markets in one day, each leader buy only $2
+    r = ev_run(events, markets=mk)["2s"]
+    assert r.buys_copied == 12 and r.bets == 12
+
+
+def test_bet_statistics_and_confidence_range():
+    mk = many_markets(4)
+    events = [buy(0.50, dt=i, rows=[(4, BUY, 500, 0.50)], token=f"y{i}", tx=f"0x{i}") for i in range(4)]
+    finals = {"y0": 1.0, "y1": 1.0, "y2": 0.0, "y3": 1.0}  # 3 wins, 1 loss
+    r = ev_run(events, finals=finals, markets=mk)["shadow"]
+    assert r.bets == r.bets_closed == 4 and r.bet_wins == 3
+    # $20 at 0.50 buys 40 shares plus a $0.50 fee (2.5% at 50c): a win returns
+    # 40 - 20.5 = +95.1%, the loss -100%; mean = (3 x 0.951 - 1) / 4
+    assert r.mean_bet_return == pytest.approx((3 * 19.5 / 20.5 - 1) / 4)
+    low, high = r.bet_return_ci95
+    assert low < r.mean_bet_return < high and low < 0  # 4 bets can't rule out luck
+
+
+def test_market_order_delay_is_added_to_ours():
+    mk = {YES: market(YES, seconds_delay=1.0), NO: market(NO)}
+    # A trade 2 s after the leader would suit a 2 s copier, but with the market's
+    # 1 s delay our order only reaches the book at 3 s.
+    ev = buy(0.40, rows=[(2, BUY, 500, 0.40), (4, BUY, 500, 0.41)])
+    c = simulate([ev], mk, {}, {}, PaperConfig(skip_delayed_markets=False), [2.0], 60.0,
+                 end_ts=T0 + 10**6)[1].copies[0]
+    assert c.avg_price == pytest.approx(0.41)

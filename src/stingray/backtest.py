@@ -149,6 +149,14 @@ class RunResult:
     open_positions: int = 0
     unpriced_open: int = 0  # still open and no mid-price to mark them at
     buy_slippage_c: float | None = None  # mean (our avg price - leader price), cents
+    # Per-bet view: a bet is our whole position in one market outcome. Closed
+    # bets (sold out or resolved) give the win rate and the return statistics.
+    bets: int = 0
+    bets_closed: int = 0
+    bet_wins: int = 0
+    mean_bet_return: float | None = None  # average pnl/stake over closed bets
+    bet_return_ci95: list[float] | None = None  # 95% range for that average
+    bet_list: list[dict[str, Any]] = field(default_factory=list)
     copies: list[CopyRecord] = field(default_factory=list)
 
 
@@ -170,6 +178,9 @@ class BacktestResult:
     caveats: list[str]
     generated_at: float
     notes: list[str] = field(default_factory=list)
+    # "rules": copied with your paper rules. "evaluate": one fixed stake on each
+    # market the leader entered, no caps, to judge the wallet itself.
+    mode: str = "rules"
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -287,8 +298,12 @@ class _Book:
     """One simulated copier: shadow (ideal) or realistic at a given latency."""
 
     def __init__(self, label: str, latency_s: float | None, cfg: PaperConfig, window_s: float,
-                 markets: dict[str, MarketInfo]):
+                 markets: dict[str, MarketInfo], evaluate: bool = False, stake_usd: float = 20.0):
         self.r = RunResult(label=label, latency_s=latency_s)
+        self.evaluate = evaluate
+        self.stake = stake_usd
+        self.entered: set[str] = set()  # evaluate mode: outcomes already bet on
+        self.bets: dict[str, dict[str, Any]] = {}
         self.latency = latency_s
         self.cfg = cfg
         self.window = window_s
@@ -344,6 +359,10 @@ class _Book:
         self._deploy(-cost_out)
         pnl = proceeds - cost_out
         self.r.realized_pnl += pnl
+        bet = self.bets.get(pos.token_id)
+        if bet is not None:
+            bet["pnl"] += pnl
+            bet["closed"] = pos.shares <= EPS
         return pnl
 
     # -- settlement -------------------------------------------------------
@@ -383,13 +402,37 @@ class _Book:
                     self.r.unpriced_open += 1
                     mark = pos.cost / pos.shares  # no market price: count it at cost, flagged
                 self.r.unrealized_pnl += pos.shares * mark - pos.cost
+                if token in self.bets:
+                    self.bets[token]["pnl"] += pos.shares * mark - pos.cost
         r = self.r
+        self._bet_stats()
         r.total_pnl = r.realized_pnl + r.unrealized_pnl
         r.roi = r.total_pnl / r.peak_capital if r.peak_capital > EPS else None
         r.return_on_invested = r.total_pnl / r.invested if r.invested > EPS else None
         r.skip_reasons = dict(self.skips.most_common())
         r.buy_slippage_c = (sum(self.slippage) / len(self.slippage)) if self.slippage else None
         return r
+
+    def _bet_stats(self) -> None:
+        """Win rate and average return per closed bet, with a 95% range.
+
+        The range (mean +/- 1.96 standard errors) is what tells skill from
+        luck: if it spans zero, the backtest can't distinguish this wallet
+        from a coin flip, whatever the total profit says.
+        """
+        r = self.r
+        r.bet_list = [dict(token_id=t, **b) for t, b in self.bets.items()]
+        closed = [b for b in self.bets.values() if b["closed"] and b["cost"] > EPS]
+        r.bets, r.bets_closed = len(self.bets), len(closed)
+        r.bet_wins = sum(1 for b in closed if b["pnl"] > 0)
+        returns = [b["pnl"] / b["cost"] for b in closed]
+        if returns:
+            mean = sum(returns) / len(returns)
+            r.mean_bet_return = mean
+            if len(returns) >= 2:
+                var = sum((x - mean) ** 2 for x in returns) / (len(returns) - 1)
+                half = 1.96 * math.sqrt(var / len(returns))
+                r.bet_return_ci95 = [mean - half, mean + half]
 
     # -- leader actions ---------------------------------------------------
 
@@ -405,6 +448,19 @@ class _Book:
         price = ev.price
         if m is None:
             return "unknown_market"
+        if self.evaluate:
+            # One bet per market outcome: the leader's first buy is the entry;
+            # their later top-ups are the same bet, not new ones.
+            token = ev.token_id or ""
+            if token in self.entered:
+                return "repeat_buy_same_market"
+            if not (cfg.min_price <= price <= cfg.max_price):
+                return "price_out_of_range"
+            limit = round_to_tick(min(price + cfg.max_slippage, 1 - m.tick_size), m.tick_size, up=False)
+            if self.stake / limit < m.min_order_size:
+                return "below_min_size"
+            self.entered.add(token)
+            return None
         if ev.usdc < cfg.min_leader_trade_usd:
             return "leader_trade_too_small"
         if not (cfg.min_price <= price <= cfg.max_price):
@@ -419,6 +475,8 @@ class _Book:
         return None
 
     def _target(self, ev: LeaderEvent) -> float:
+        if self.evaluate:
+            return self.stake
         cfg = self.cfg
         return cfg.fixed_usd if cfg.sizing_mode == "fixed" else ev.usdc * cfg.proportional_ratio
 
@@ -433,7 +491,9 @@ class _Book:
             self.positions.get(m.opposite_token_id, _Position("", "")).shares > EPS)
         if held_opposite:
             return self._skip(ev, "holding_opposite_side")
-        budget = min(self._target(ev), cfg.max_usd_per_market - self._exposure(m.condition_id))
+        budget = self._target(ev)
+        if not self.evaluate:
+            budget = min(budget, cfg.max_usd_per_market - self._exposure(m.condition_id))
         if budget < MIN_ORDER_USD:
             return self._skip(ev, "market_cap")
         fee_rate = m.fee_rate if m.fees_enabled else 0.0
@@ -445,11 +505,13 @@ class _Book:
             limit = round_to_tick(min(price + cfg.max_slippage, 1 - m.tick_size), m.tick_size, up=False)
             tape = ev.tapes.get(token, [])
             assert self.latency is not None
-            fills = fill_from_tape(tape, BUY, ev.ts + self.latency, self.window, limit,
+            # Our order reaches the book after our delay plus the market's own
+            # taker delay (1 s on some sports markets).
+            after = ev.ts + self.latency + m.seconds_delay
+            fills = fill_from_tape(tape, BUY, after, self.window, limit,
                                    budget_usd=budget, min_block=ev.block)
             source = "observed"
             if not fills:
-                after = ev.ts + self.latency
                 bought = [t for t in tape if t.side == BUY and t.block > ev.block
                           and after <= t.ts <= after + self.window]
                 if bought:
@@ -483,6 +545,10 @@ class _Book:
         if not self.is_shadow:
             self.slippage.append((avg - price) * 100)
             self._count_source(source)
+        bet = self.bets.setdefault(token, dict(title=m.title, outcome=m.outcome, entry_ts=ev.ts,
+                                               cost=0.0, pnl=0.0, closed=False))
+        bet["cost"] += gross + fee
+        bet["closed"] = False
         self._record(ev, token, BUY, status, shares=shares, avg_price=avg, fee=fee,
                      fill_lag_s=fills[0][2] - ev.ts, price_source=source)
 
@@ -496,7 +562,7 @@ class _Book:
         if self.is_shadow and ideal_price is not None:
             fills, source = [(ideal_price, qty, ev.ts)], "leader"
         else:
-            after = ev.ts + (self.latency or 0.0)
+            after = ev.ts + (self.latency or 0.0) + (m.seconds_delay if m else 0.0)
             fills = fill_from_tape(tape, SELL, after, self.window, limit, shares=qty,
                                    min_block=ev.block)
             source = "observed"
@@ -568,12 +634,22 @@ def simulate(
     latencies_s: list[float],
     window_s: float,
     end_ts: float,
+    evaluate: bool = False,
+    stake_usd: float = 20.0,
 ) -> list[RunResult]:
-    """Run the shadow copier and one realistic copier per latency over the same events."""
-    books = [_Book("shadow", None, cfg, window_s, markets)]
-    books += [_Book(f"{lat:g}s", lat, cfg, window_s, markets) for lat in latencies_s]
+    """Run the shadow copier and one realistic copier per latency over the same events.
+
+    ``evaluate`` switches from your paper rules (caps, minimums, skips) to a
+    wallet evaluation: one ``stake_usd`` bet on each market the leader
+    enters, so a busy wallet yields many independent bets to judge it by.
+    """
+    books = [_Book("shadow", None, cfg, window_s, markets, evaluate, stake_usd)]
+    books += [_Book(f"{lat:g}s", lat, cfg, window_s, markets, evaluate, stake_usd)
+              for lat in latencies_s]
     leader_inventory: dict[str, float] = defaultdict(float)
-    for ev in sorted(events, key=lambda e: (e.block, e.log_index)):
+    # Events without chain data (evaluate mode only fetches what it copies)
+    # have block 0, so order by time first.
+    for ev in sorted(events, key=lambda e: (e.ts, e.block, e.log_index)):
         for book in books:
             book.settle_closed(ev.ts, finals)
         if ev.kind == "MERGE":
