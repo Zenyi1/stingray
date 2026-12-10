@@ -1,0 +1,172 @@
+"""Backtest simulator: every copy must be priced from real later trades."""
+
+import pytest
+
+from stingray.backtest import LeaderEvent, TapeTrade, fill_from_tape, simulate
+from stingray.config import PaperConfig
+from stingray.models import BUY, SELL, MarketInfo, taker_fee
+
+YES, NO = "1", "2"
+T0 = 1_700_000_000  # leader's trade time
+B0 = 100  # leader's block
+
+
+def market(token, closed_time=None, **kw):
+    base = dict(token_id=token, condition_id="c1", opposite_token_id=NO if token == YES else YES,
+                outcome="Yes" if token == YES else "No", title="Q?", slug="q", version="v2",
+                neg_risk=False, tick_size=0.01, min_order_size=5.0, fees_enabled=True,
+                fee_rate=0.05, fee_exponent=1.0, seconds_delay=0.0, taker_delay_ms=0.0,
+                accepting_orders=True, closed=False, end_date=None, closed_time=closed_time)
+    base.update(kw)
+    return MarketInfo(**base)
+
+
+def tape(*rows):
+    """rows: (seconds after T0, side, shares, price); block advances 1 per 2 s."""
+    return [TapeTrade(ts=T0 + dt, block=B0 + max(1, dt // 2) if dt > 0 else B0, log_index=i,
+                      side=side, shares=shares, price=price)
+            for i, (dt, side, shares, price) in enumerate(rows)]
+
+
+def buy(price=0.40, shares=1000.0, dt=0, rows=(), token=YES, tx="0xb"):
+    return LeaderEvent(kind="TRADE", ts=T0 + dt, block=B0 + dt // 2, log_index=0, tx_hash=tx,
+                       condition_id="c1", token_id=token, side=BUY, shares=shares,
+                       usdc=shares * price, tapes={token: tape(*rows)})
+
+
+def sell(price, shares, dt, rows=(), token=YES, tx="0xs"):
+    ev = buy(price, shares, dt, (), token, tx)
+    ev.side = SELL
+    # tape times are relative to this event
+    ev.tapes = {token: [TapeTrade(ts=ev.ts + r[0], block=ev.block + max(1, r[0] // 2), log_index=i,
+                                  side=r[1], shares=r[2], price=r[3]) for i, r in enumerate(rows)]}
+    return ev
+
+
+def run(events, latencies=(2.0,), finals=None, marks=None, cfg=None, markets=None, window=60.0):
+    markets = markets or {YES: market(YES), NO: market(NO)}
+    return simulate(events, markets, finals or {}, marks or {}, cfg or PaperConfig(),
+                    list(latencies), window, end_ts=T0 + 10**6)
+
+
+def by_label(runs):
+    return {r.label: r for r in runs}
+
+
+def test_copy_fills_at_first_real_trade_after_delay_not_leader_price():
+    ev = buy(0.40, rows=[(0, BUY, 500, 0.40),   # leader's own block: ignored
+                         (4, BUY, 500, 0.41)])  # first trade a copier could hit
+    r = by_label(run([ev]))
+    shadow, real = r["shadow"], r["2s"]
+    assert shadow.copies[0].avg_price == pytest.approx(0.40)
+    c = real.copies[0]
+    assert c.status == "filled" and c.avg_price == pytest.approx(0.41)
+    assert c.fill_lag_s == 4
+    assert c.fee == pytest.approx(c.shares * 0.05 * 0.41 * 0.59)
+    assert real.buy_slippage_c == pytest.approx(1.0)
+
+
+def test_price_beyond_slippage_cap_is_not_filled():
+    ev = buy(0.40, rows=[(4, BUY, 500, 0.45)])  # cap is 0.42
+    c = by_label(run([ev]))["2s"].copies[0]
+    assert c.status == "skipped" and c.reason == "price_moved_past_limit"
+
+
+def test_no_real_trades_means_no_fill_never_a_guess():
+    ev = buy(0.40, rows=[(4, SELL, 500, 0.39)])  # only sells: says nothing about asks
+    c = by_label(run([ev]))["2s"].copies[0]
+    assert c.status == "skipped" and c.reason == "no_trades_to_fill"
+
+
+def test_longer_delay_sees_later_prices():
+    ev = buy(0.40, rows=[(4, BUY, 500, 0.41), (12, BUY, 500, 0.44)])
+    r = by_label(run([ev], latencies=(2.0, 10.0)))
+    assert r["2s"].copies[0].avg_price == pytest.approx(0.41)
+    assert r["10s"].copies[0].reason == "price_moved_past_limit"
+
+
+def test_thin_tape_gives_partial_fill():
+    ev = buy(0.40, rows=[(4, BUY, 10, 0.41), (6, BUY, 10, 0.50)])
+    c = by_label(run([ev]))["2s"].copies[0]
+    assert c.status == "partial" and c.shares == pytest.approx(10)
+
+
+def test_fill_window_is_respected():
+    ev = buy(0.40, rows=[(80, BUY, 500, 0.41)])  # after 2 s + 60 s window
+    assert by_label(run([ev]))["2s"].copies[0].reason == "no_trades_to_fill"
+
+
+def test_exit_mirrors_fraction_at_real_bids():
+    b = buy(0.40, rows=[(4, BUY, 500, 0.40)])
+    s = sell(0.60, 500, dt=100, rows=[(4, SELL, 1000, 0.59)])  # leader sold half
+    real = by_label(run([b, s]))["2s"]
+    held = 20 / 0.40
+    exit_ = real.copies[1]
+    assert exit_.side == SELL and exit_.shares == pytest.approx(held / 2, abs=0.01)
+    assert exit_.avg_price == pytest.approx(0.59)
+    expected = exit_.shares * 0.59 - exit_.fee - (real.copies[0].shares * 0.40 + real.copies[0].fee) / 2
+    assert exit_.realized_pnl == pytest.approx(expected, abs=0.01)
+
+
+def test_exit_without_bids_keeps_position_open_and_marks_it():
+    b = buy(0.40, rows=[(4, BUY, 500, 0.40)])
+    s = sell(0.60, 1000, dt=100, rows=[(4, BUY, 100, 0.61)])  # no taker sells
+    real = by_label(run([b, s], marks={YES: 0.30}))["2s"]
+    assert real.exits_unfilled == 1 and real.open_positions == 1
+    shares = real.copies[0].shares
+    assert real.unrealized_pnl == pytest.approx(shares * 0.30 - (shares * 0.40 + real.copies[0].fee))
+
+
+def test_settlement_at_close_frees_capital():
+    closed = "2023-11-15T00:00:00+00:00"  # after T0 (2023-11-14)
+    markets = {YES: market(YES, closed_time=closed), NO: market(NO, closed_time=closed)}
+    b1 = buy(0.40, rows=[(4, BUY, 500, 0.40)], tx="0x1")
+    b2 = buy(0.40, dt=200_000, rows=[(4, BUY, 500, 0.40)], tx="0x2")  # after the close
+    real = by_label(run([b1, b2], finals={YES: 1.0}, markets=markets,
+                        cfg=PaperConfig(max_usd_per_market=1000)))["2s"]
+    cost = real.copies[0].shares * 0.40 + real.copies[0].fee
+    assert real.copies[1].kind == "SETTLE" and real.copies[1].avg_price == 1.0
+    # capital was freed before the second buy, so the peak is one position, not two
+    assert real.peak_capital == pytest.approx(cost)
+    assert real.realized_pnl > 0 and real.roi == pytest.approx(real.total_pnl / real.peak_capital)
+
+
+def test_merge_exits_at_real_bids():
+    b = buy(0.40, rows=[(4, BUY, 500, 0.40)])
+    m = LeaderEvent(kind="MERGE", ts=T0 + 500, block=B0 + 250, log_index=0, tx_hash="0xm",
+                    condition_id="c1", shares=100, usdc=100,
+                    tapes={YES: [TapeTrade(T0 + 504, B0 + 252, 0, SELL, 1000, 0.55)]})
+    real = by_label(run([b, m]))["2s"]
+    assert real.copies[-1].kind == "MERGE" and real.copies[-1].avg_price == pytest.approx(0.55)
+    assert real.open_positions == 0
+
+
+def test_filters_match_paper_engine():
+    cfg = PaperConfig(max_buys_per_leader_per_day=1, max_usd_per_market=1000)
+    rows = [(4, BUY, 500, 0.40)]
+    events = [buy(0.40, rows=rows, tx="0x1"), buy(0.40, dt=10, rows=rows, tx="0x2"),
+              buy(0.40, shares=10, dt=20, rows=rows, tx="0x3"),
+              buy(0.99, dt=30, rows=rows, tx="0x4")]
+    reasons = [c.reason for c in by_label(run(events, cfg=cfg))["shadow"].copies]
+    assert reasons == [None, "daily_cap", "leader_trade_too_small", "price_out_of_range"]
+
+
+def test_opposite_side_guard():
+    events = [buy(0.40, rows=[(4, BUY, 500, 0.40)], tx="0x1"),
+              buy(0.60, dt=10, token=NO, rows=[(4, BUY, 500, 0.60)], tx="0x2")]
+    assert by_label(run(events))["2s"].copies[-1].reason == "holding_opposite_side"
+
+
+def test_open_position_without_any_price_is_flagged():
+    real = by_label(run([buy(0.40, rows=[(4, BUY, 500, 0.40)])]))["2s"]
+    # No mid-price: counted at cost (zero gain or loss) and flagged, not guessed.
+    assert real.open_positions == 1 and real.unpriced_open == 1 and real.unrealized_pnl == 0
+
+
+def test_fill_from_tape_never_uses_leader_block():
+    rows = [TapeTrade(T0 + 3, B0, 0, BUY, 100, 0.40)]
+    assert fill_from_tape(rows, BUY, T0, 60, 0.5, budget_usd=10, min_block=B0) == []
+
+
+def test_fee_formula_used_for_copies():
+    assert taker_fee(100, 0.41, 0.05) == pytest.approx(100 * 0.05 * 0.41 * 0.59)
