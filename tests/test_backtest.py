@@ -72,10 +72,35 @@ def test_price_beyond_slippage_cap_is_not_filled():
     assert c.status == "skipped" and c.reason == "price_moved_past_limit"
 
 
-def test_no_real_trades_means_no_fill_never_a_guess():
-    ev = buy(0.40, rows=[(4, SELL, 500, 0.39)])  # only sells: says nothing about asks
+def test_nobody_buying_afterwards_still_fills_at_an_unflattering_estimate():
+    # Only sellers after the leader: the asks we'd have hit were still there.
+    ev = buy(0.40, rows=[(4, SELL, 500, 0.39)])
     c = by_label(run([ev]))["2s"].copies[0]
-    assert c.status == "skipped" and c.reason == "no_trades_to_fill"
+    assert c.status == "filled" and c.price_source == "estimated"
+    assert c.avg_price == pytest.approx(0.41)  # max(leader 0.40 + tick, best bid 0.39 + tick)
+
+
+def test_estimate_uses_best_bid_plus_tick_when_worse_than_leader():
+    ev = buy(0.40, rows=[(4, SELL, 500, 0.405)])  # bids traded above the leader's price
+    c = by_label(run([ev]))["2s"].copies[0]
+    assert c.avg_price == pytest.approx(0.415) and c.price_source == "estimated"  # bid + tick, within cap
+
+
+def test_estimate_beyond_cap_is_not_filled():
+    ev = buy(0.40, rows=[(4, SELL, 500, 0.45)])  # ask must be >= 0.46, cap is 0.42
+    assert by_label(run([ev]))["2s"].copies[0].reason == "price_moved_past_limit"
+
+
+def test_falling_market_does_not_let_the_copier_dodge_losses():
+    """The look-ahead bias this module guards against: after the leader buys, only
+    sellers trade (the price falls) and the market resolves NO. The copier must
+    lose like the leader, not skip the trade for lack of buyers."""
+    ev = buy(0.40, rows=[(4, SELL, 500, 0.30), (8, SELL, 500, 0.20)])
+    r = by_label(run([ev], finals={YES: 0.0}))
+    # Both lose the whole $20 stake plus fees (the realistic copy paid a tick
+    # more per share, so held fewer shares and paid a cent less in fees).
+    assert r["2s"].buys_copied == 1 and r["2s"].total_pnl < -20
+    assert r["2s"].total_pnl == pytest.approx(r["shadow"].total_pnl, abs=0.05)
 
 
 def test_longer_delay_sees_later_prices():
@@ -85,15 +110,21 @@ def test_longer_delay_sees_later_prices():
     assert r["10s"].copies[0].reason == "price_moved_past_limit"
 
 
-def test_thin_tape_gives_partial_fill():
-    ev = buy(0.40, rows=[(4, BUY, 10, 0.41), (6, BUY, 10, 0.50)])
-    c = by_label(run([ev]))["2s"].copies[0]
-    assert c.status == "partial" and c.shares == pytest.approx(10)
+def test_fill_size_never_depends_on_how_much_others_traded_later():
+    """A small later trade sets the price, but our order still fills in full: sizing it
+    by later volume would leak the future (few buyers after a losing bet)."""
+    thin = buy(0.40, rows=[(4, BUY, 1, 0.41)], tx="0x1")
+    thick = buy(0.40, rows=[(4, BUY, 10_000, 0.41)], tx="0x2")
+    a = by_label(run([thin]))["2s"].copies[0]
+    b = by_label(run([thick]))["2s"].copies[0]
+    assert a.status == b.status == "filled"
+    assert a.shares == b.shares == pytest.approx(48.78)
 
 
 def test_fill_window_is_respected():
-    ev = buy(0.40, rows=[(80, BUY, 500, 0.41)])  # after 2 s + 60 s window
-    assert by_label(run([ev]))["2s"].copies[0].reason == "no_trades_to_fill"
+    ev = buy(0.40, rows=[(80, BUY, 500, 0.50)])  # after 2 s + 60 s window: not used
+    c = by_label(run([ev]))["2s"].copies[0]
+    assert c.price_source == "estimated" and c.avg_price == pytest.approx(0.41)
 
 
 def test_exit_mirrors_fraction_at_real_bids():
@@ -108,9 +139,16 @@ def test_exit_mirrors_fraction_at_real_bids():
     assert exit_.realized_pnl == pytest.approx(expected, abs=0.01)
 
 
-def test_exit_without_bids_keeps_position_open_and_marks_it():
+def test_exit_estimated_when_nobody_sold():
     b = buy(0.40, rows=[(4, BUY, 500, 0.40)])
-    s = sell(0.60, 1000, dt=100, rows=[(4, BUY, 100, 0.61)])  # no taker sells
+    s = sell(0.60, 1000, dt=100, rows=[(4, BUY, 100, 0.61)])  # only buyers afterwards
+    exit_ = by_label(run([b, s]))["2s"].copies[1]
+    assert exit_.price_source == "estimated" and exit_.avg_price == pytest.approx(0.59)
+
+
+def test_exit_below_floor_keeps_position_open_and_marks_it():
+    b = buy(0.40, rows=[(4, BUY, 500, 0.40)])
+    s = sell(0.60, 1000, dt=100, rows=[(4, SELL, 100, 0.50)])  # sellers got less than our floor
     real = by_label(run([b, s], marks={YES: 0.30}))["2s"]
     assert real.exits_unfilled == 1 and real.open_positions == 1
     shares = real.copies[0].shares
@@ -170,3 +208,20 @@ def test_fill_from_tape_never_uses_leader_block():
 
 def test_fee_formula_used_for_copies():
     assert taker_fee(100, 0.41, 0.05) == pytest.approx(100 * 0.05 * 0.41 * 0.59)
+
+
+def test_missed_copy_does_not_free_a_daily_slot():
+    """Every copier attempts the same trades, so shadow vs realistic is a fair comparison."""
+    cfg = PaperConfig(max_buys_per_leader_per_day=1, max_usd_per_market=1000)
+    first = buy(0.40, rows=[(4, BUY, 500, 0.50)], tx="0x1")  # price ran away: realistic misses
+    second = buy(0.40, dt=10, rows=[(4, BUY, 500, 0.40)], tx="0x2")
+    r = by_label(run([first, second], cfg=cfg))
+    assert [c.reason for c in r["shadow"].copies] == [None, "daily_cap"]
+    assert [c.reason for c in r["2s"].copies] == ["price_moved_past_limit", "daily_cap"]
+
+
+def test_realistic_copy_cannot_beat_the_leaders_price_on_the_same_trade():
+    b = buy(0.40, rows=[(4, BUY, 500, 0.41)])
+    r = by_label(run([b], finals={YES: 1.0}))
+    assert r["2s"].total_pnl < r["shadow"].total_pnl
+    assert r["shadow"].return_on_invested > r["2s"].return_on_invested
