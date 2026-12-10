@@ -59,10 +59,12 @@ function BacktestResultView({result}: {result: BacktestResult}) {
   const fills = main ? main.fills_observed + main.fills_estimated : 0;
   const open = main?.open_positions ?? 0;
   // A busy wallet's newest trades can cover far less than the requested window.
-  const coveredFrom = result.truncated && result.first_event_ts ? result.first_event_ts : result.start_ts;
-  const period = result.truncated
-    ? `its newest ${count(result.leader_buys + result.leader_sells)} trades, covering only the last ${span(coveredFrom, result.end_ts)}`
-    : `the last ${result.days} days`;
+  const newest = `its newest ${count(result.leader_buys + result.leader_sells)} trades`;
+  const period = !result.truncated
+    ? `the last ${result.days} days`
+    : result.first_event_ts // older results didn't record how far back they reached
+      ? `${newest}, covering only the last ${span(result.first_event_ts, result.end_ts)}`
+      : newest;
   const diff = main && ideal ? main.total_pnl - ideal.total_pnl : 0;
   return (
     <VStack gap={4}>
