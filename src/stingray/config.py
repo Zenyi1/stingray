@@ -87,6 +87,28 @@ class ScanConfig:
 
 
 @dataclass
+class BacktestConfig:
+    """Replay a wallet's past trades as if we had copied them.
+
+    Sizing and risk rules come from `paper`, so a backtest and the live paper
+    run copy the same trades the same way.
+    """
+
+    days: int = 30
+    # Copy delays to test, in seconds after the leader's trade landed on-chain.
+    # Live paper trading measured ~2 s (detection + order); 10 s and 30 s show
+    # how fast the edge decays if we're slower.
+    latencies_s: list[float] = field(default_factory=lambda: [2.0, 10.0, 30.0])
+    # After the copy moment, how long to look for real trades to fill against.
+    # No real trade in this window = no fill (we never invent a price).
+    fill_window_s: float = 60.0
+    # Most leader trades replayed per wallet (newest kept).
+    max_trades: int = 400
+    # Polygon block time, used to turn seconds into a block range.
+    block_time_s: float = 2.0
+
+
+@dataclass
 class UiConfig:
     enabled: bool = True
     # Loopback by default. Any other host requires a password.
@@ -110,6 +132,7 @@ class Config:
     chain: ChainConfig = field(default_factory=ChainConfig)
     paper: PaperConfig = field(default_factory=PaperConfig)
     scan: ScanConfig = field(default_factory=ScanConfig)
+    backtest: BacktestConfig = field(default_factory=BacktestConfig)
     ui: UiConfig = field(default_factory=UiConfig)
 
 

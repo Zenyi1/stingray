@@ -53,6 +53,13 @@ scan:
   max_days_inactive: 14
   short_hold_seconds: 3600
 
+backtest:
+  days: 30
+  latencies_s: [2.0, 10.0, 30.0] # copy delays to compare, seconds after the leader's block
+  fill_window_s: 60 # look this long for real trades to fill against; none = no fill
+  max_trades: 400
+  block_time_s: 2.0
+
 ui:
   enabled: true
   host: 127.0.0.1 # any other host requires a password (env STINGRAY_UI_PASSWORD)

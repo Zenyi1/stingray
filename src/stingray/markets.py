@@ -46,6 +46,7 @@ def market_info_from_gamma(m: Any, token_id: str) -> MarketInfo:
         accepting_orders=bool(state.accepting_orders),
         closed=bool(state.closed),
         end_date=state.end_date.isoformat() if state.end_date else None,
+        closed_time=state.closed_time.isoformat() if getattr(state, "closed_time", None) else None,
         updated_at=time.time(),
     )
 

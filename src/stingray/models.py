@@ -86,6 +86,9 @@ class MarketInfo:
     closed: bool
     end_date: str | None
     resolved: bool = False
+    # When trading stopped (ISO time), if the market has closed. The backtest
+    # frees a position's capital at this moment.
+    closed_time: str | None = None
     final_price: float | None = None
     updated_at: float = 0.0
 
