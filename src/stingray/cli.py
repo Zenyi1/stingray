@@ -146,18 +146,24 @@ def format_backtest(r: dict) -> str:  # type: ignore[type-arg]
     out.append("  per $ = total profit per dollar invested; ROI = profit on the peak capital tied up "
                "at once (high when markets resolve fast and capital is reused)")
     out.append("")
-    out.append(f"{'copier':<9}{'bets':>6}{'closed':>8}{'won':>6}{'win %':>7}{'avg return/bet':>16}"
-               f"{'95% range':>20}")
+    out.append(f"{'copier':<9}{'bets':>6}{'closed':>8}{'won':>6}{'win %':>7}{'avg/bet':>9}"
+               f"{'95% range':>20}{'median':>9}{'w/o best 5%':>13}{'its 95% range':>20}")
     for run in r["runs"]:
         closed = run.get("bets_closed", 0)
         win = f"{run['bet_wins'] / closed:.0%}" if closed else "-"
         avg = "-" if run.get("mean_bet_return") is None else f"{run['mean_bet_return']:+.1%}"
         ci = run.get("bet_return_ci95")
         rng = "-" if not ci else f"{ci[0]:+.1%} to {ci[1]:+.1%}"
+        med = "-" if run.get("median_bet_return") is None else f"{run['median_bet_return']:+.1%}"
+        trim = "-" if run.get("trimmed_bet_return") is None else f"{run['trimmed_bet_return']:+.1%}"
+        tci = run.get("trimmed_bet_return_ci95")
+        trng = "-" if not tci else f"{tci[0]:+.1%} to {tci[1]:+.1%}"
         out.append(f"{run['label']:<9}{run.get('bets', 0):>6}{closed:>8}{run.get('bet_wins', 0):>6}"
-                   f"{win:>7}{avg:>16}{rng:>20}")
+                   f"{win:>7}{avg:>9}{rng:>20}{med:>9}{trim:>13}{trng:>20}")
     out.append("  a bet = our whole position in one market outcome; if the 95% range spans 0%, "
                "this can't be told apart from luck")
+    out.append("  w/o best 5% = the average after dropping the best 5% of bets: if it turns negative, "
+               "a few long shots carry the result")
     for run in r["runs"]:
         if run["skip_reasons"]:
             reasons = ", ".join(f"{k.replace('_', ' ')} {v}" for k, v in run["skip_reasons"].items())

@@ -313,7 +313,8 @@ EVALUATE_CAVEATS = [
     "Evaluate mode ignores your risk limits on purpose: it bets a fixed stake on every market "
     "the leader entered, to judge the wallet on as many separate bets as possible.",
     "The 95% range is a rough guide: bet outcomes aren't independent when one event drives "
-    "several markets, and a few big wins can dominate the average.",
+    "several markets, and a few big wins can dominate the average; check the median and the "
+    "average without the best 5% of bets before believing an edge.",
 ]
 
 

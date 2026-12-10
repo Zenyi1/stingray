@@ -138,6 +138,10 @@ export interface BacktestRun {
   bet_wins: number;
   mean_bet_return: number | null;
   bet_return_ci95: [number, number] | null;
+  median_bet_return: number | null;
+  trimmed_bet_return: number | null; // average without the best 5% of bets
+  trimmed_bet_return_ci95: [number, number] | null;
+  top_bets_pnl: number | null; // profit from the best 5% of bets alone
 }
 
 export type BacktestMode = 'evaluate' | 'rules';

@@ -47,17 +47,28 @@ const columns: TableColumn<Row>[] = [
   },
 ];
 
-/** What the 95% range says, in plain words. */
+/**
+ * What the statistics say, in plain words. An edge is only claimed when it
+ * survives dropping the best 5% of bets: long shots (a 5c bet paying 20x)
+ * can carry an average on their own and rarely repeat.
+ */
 function edgeVerdict(run: BacktestRun): string {
   const ci = run.bet_return_ci95;
+  const trimmed = run.trimmed_bet_return_ci95;
   if (!ci || run.bets_closed < 2) {
     return 'Too few closed bets to judge.';
   }
-  if (ci[0] > 0) {
-    return 'The whole range is above zero: evidence of a real edge that survives copying.';
-  }
   if (ci[1] < 0) {
     return 'The whole range is below zero: copying this wallet lost money.';
+  }
+  if (ci[0] > 0 && trimmed && trimmed[0] > 0) {
+    return 'The range stays above zero even without the best 5% of bets: evidence of an edge that survives copying.';
+  }
+  if (run.trimmed_bet_return != null && run.trimmed_bet_return < 0 && (run.mean_bet_return ?? 0) > 0) {
+    return `The average is positive only because of a few big wins: without the best 5% of bets it's ${returnPct(run.trimmed_bet_return)} per bet. Treat that as luck until it repeats.`;
+  }
+  if (ci[0] > 0) {
+    return 'The range is above zero, but too few bets to check whether a few big wins carry it.';
   }
   return "The range includes zero, so this can't be told apart from luck yet.";
 }
@@ -122,6 +133,18 @@ function BacktestResultView({result}: {result: BacktestResult}) {
             ? `Each market's first buy was the bet; later buys in the same market were the same bet.`
             : `Your rules copied ${count(ideal?.buys_copied)} of the buys, which made ${plural(ideal?.bets ?? 0, 'separate bet')}.`}
         </Text>
+        {isEvaluate && main?.median_bet_return != null && (
+          <Text type="supporting" color="secondary">
+            Median bet {returnPct(main.median_bet_return)}
+            {main.trimmed_bet_return != null &&
+              `; without the best 5% of bets, ${returnPct(main.trimmed_bet_return)} per bet` +
+                (main.trimmed_bet_return_ci95
+                  ? ` (95% range ${returnPct(main.trimmed_bet_return_ci95[0])} to ${returnPct(main.trimmed_bet_return_ci95[1])})`
+                  : '') +
+                (main.top_bets_pnl != null ? `. Those best bets alone made ${signedUsd(main.top_bets_pnl)}` : '')}
+            .
+          </Text>
+        )}
         {isEvaluate && main && ideal && (
           <Text type="supporting" color="secondary">
             Copying at the leader's exact price would have made {signedUsd(ideal.total_pnl)}

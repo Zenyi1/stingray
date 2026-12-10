@@ -156,6 +156,12 @@ class RunResult:
     bet_wins: int = 0
     mean_bet_return: float | None = None  # average pnl/stake over closed bets
     bet_return_ci95: list[float] | None = None  # 95% range for that average
+    # Robustness: long-shot payoffs (a 5c bet returning 20x) can carry the
+    # average on their own. These show what's left without them.
+    median_bet_return: float | None = None
+    trimmed_bet_return: float | None = None  # average without the best 5% of bets
+    trimmed_bet_return_ci95: list[float] | None = None
+    top_bets_pnl: float | None = None  # profit from the best 5% of bets alone
     bet_list: list[dict[str, Any]] = field(default_factory=list)
     copies: list[CopyRecord] = field(default_factory=list)
 
@@ -294,6 +300,16 @@ def estimate_price(
     return round(min(candidates), 6) if candidates else None
 
 
+def _mean_ci(xs: list[float]) -> tuple[float, list[float] | None]:
+    """Mean and a normal-approximation 95% range (mean +/- 1.96 standard errors)."""
+    mean = sum(xs) / len(xs)
+    if len(xs) < 2:
+        return mean, None
+    var = sum((x - mean) ** 2 for x in xs) / (len(xs) - 1)
+    half = 1.96 * math.sqrt(var / len(xs))
+    return mean, [mean - half, mean + half]
+
+
 class _Book:
     """One simulated copier: shadow (ideal) or realistic at a given latency."""
 
@@ -427,12 +443,17 @@ class _Book:
         r.bet_wins = sum(1 for b in closed if b["pnl"] > 0)
         returns = [b["pnl"] / b["cost"] for b in closed]
         if returns:
-            mean = sum(returns) / len(returns)
-            r.mean_bet_return = mean
-            if len(returns) >= 2:
-                var = sum((x - mean) ** 2 for x in returns) / (len(returns) - 1)
-                half = 1.96 * math.sqrt(var / len(returns))
-                r.bet_return_ci95 = [mean - half, mean + half]
+            r.mean_bet_return, r.bet_return_ci95 = _mean_ci(returns)
+            ordered = sorted(returns)
+            mid = len(ordered) // 2
+            r.median_bet_return = (ordered[mid] if len(ordered) % 2
+                                   else (ordered[mid - 1] + ordered[mid]) / 2)
+            if len(returns) >= 20:
+                # Drop the best 5% of bets (at least one) and see what's left.
+                cut = max(1, len(returns) // 20)
+                r.trimmed_bet_return, r.trimmed_bet_return_ci95 = _mean_ci(ordered[:-cut])
+                best = sorted(closed, key=lambda b: b["pnl"] / b["cost"])[-cut:]
+                r.top_bets_pnl = sum(b["pnl"] for b in best)
 
     # -- leader actions ---------------------------------------------------
 

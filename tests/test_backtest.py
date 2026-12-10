@@ -287,3 +287,20 @@ def test_evaluate_entry_is_the_first_buy_even_if_filtered():
     r = ev_run([first, later], markets={YES: market(YES), NO: market(NO)})["2s"]
     assert r.buys_copied == 0
     assert r.skip_reasons == {"price_out_of_range": 1, "repeat_buy_same_market": 1}
+
+
+
+def test_long_shots_carrying_the_average_are_exposed():
+    """19 losses and one 4c long shot that pays 25x: the average looks positive,
+    the median and the trimmed average show there's no edge without that one bet."""
+    mk = many_markets(20)
+    events, finals = [], {}
+    for i in range(20):
+        price = 0.04 if i == 0 else 0.50
+        events.append(buy(price, shares=1000, dt=i, rows=[(4, BUY, 500, price)], token=f"y{i}", tx=f"0x{i}"))
+        finals[f"y{i}"] = 1.0 if i == 0 else 0.0
+    r = ev_run(events, finals=finals, markets=mk)["shadow"]
+    assert r.mean_bet_return > 0  # one 25x win outweighs 19 losses
+    assert r.median_bet_return < -0.9
+    assert r.trimmed_bet_return < -0.9 and r.trimmed_bet_return_ci95[1] < 0
+    assert r.top_bets_pnl > 300
