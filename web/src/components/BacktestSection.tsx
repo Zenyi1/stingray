@@ -5,12 +5,13 @@ import {Heading} from '@astryxdesign/core/Heading';
 import {HStack} from '@astryxdesign/core/HStack';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Table, pixel, proportional} from '@astryxdesign/core/Table';
 import type {TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {VStack} from '@astryxdesign/core/VStack';
 import {api} from '../api';
-import type {BacktestResult, BacktestRun, BacktestState} from '../api';
+import type {BacktestMode, BacktestResult, BacktestRun, BacktestState} from '../api';
 import {count, plural, returnPct, signedUsd, span, usd} from '../format';
 
 type Row = BacktestRun & {id: string; [key: string]: unknown};
@@ -36,13 +37,30 @@ const columns: TableColumn<Row>[] = [
     renderCell: r => <Text hasTabularNumbers>{returnPct(r.return_on_invested)}</Text>,
   },
   {
-    key: 'fees',
-    header: 'Fees',
-    width: pixel(80),
+    key: 'bet_wins',
+    header: 'Won',
+    width: pixel(64),
     align: 'end',
-    renderCell: r => <Text hasTabularNumbers>{usd(r.fees, 2)}</Text>,
+    renderCell: r => (
+      <Text hasTabularNumbers>{r.bets_closed ? `${r.bet_wins}/${r.bets_closed}` : '–'}</Text>
+    ),
   },
 ];
+
+/** What the 95% range says, in plain words. */
+function edgeVerdict(run: BacktestRun): string {
+  const ci = run.bet_return_ci95;
+  if (!ci || run.bets_closed < 2) {
+    return 'Too few closed bets to judge.';
+  }
+  if (ci[0] > 0) {
+    return 'The whole range is above zero: evidence of a real edge that survives copying.';
+  }
+  if (ci[1] < 0) {
+    return 'The whole range is below zero: copying this wallet lost money.';
+  }
+  return "The range includes zero, so this can't be told apart from luck yet.";
+}
 
 function reasons(run: BacktestRun): string {
   return Object.entries(run.skip_reasons)
@@ -66,9 +84,23 @@ function BacktestResultView({result}: {result: BacktestResult}) {
       ? `${newest}, covering only the last ${span(result.first_event_ts, result.end_ts)}`
       : newest;
   const diff = main && ideal ? main.total_pnl - ideal.total_pnl : 0;
+  const isEvaluate = result.mode === 'evaluate';
+  const ci = main?.bet_return_ci95;
   return (
     <VStack gap={4}>
-      {main && ideal && (
+      {isEvaluate && main && (
+        <Text>
+          Betting {usd(main.invested / Math.max(main.buys_copied, 1))} on each of the{' '}
+          {plural(main.bets, 'market')} this wallet entered, copied {main.latency_s} s late:{' '}
+          <Text weight="semibold">
+            {main.bet_wins} of {main.bets_closed} closed bets won
+          </Text>
+          , averaging {returnPct(main.mean_bet_return)} per bet
+          {ci ? ` (95% range ${returnPct(ci[0])} to ${returnPct(ci[1])})` : ''}, for{' '}
+          {signedUsd(main.total_pnl)} in total after {usd(main.fees, 2)} in fees. {edgeVerdict(main)}
+        </Text>
+      )}
+      {!isEvaluate && main && ideal && (
         <Text>
           Copying {main.latency_s} s after each trade would have made <Text weight="semibold">
             {signedUsd(main.total_pnl)}
@@ -85,10 +117,20 @@ function BacktestResultView({result}: {result: BacktestResult}) {
       <VStack gap={1}>
         <Text type="supporting" color="secondary">
           Replayed {period}: {plural(result.leader_buys, 'buy')} ({usd(result.leader_buy_usdc)}),{' '}
-          {plural(result.leader_sells, 'sell')} and {plural(result.leader_merges, 'merge')}. Your
-          rules copied {count(ideal?.buys_copied)} of the buys.
+          {plural(result.leader_sells, 'sell')} and {plural(result.leader_merges, 'merge')}.{' '}
+          {isEvaluate
+            ? `Each market's first buy was the bet; later buys in the same market were the same bet.`
+            : `Your rules copied ${count(ideal?.buys_copied)} of the buys, which made ${plural(ideal?.bets ?? 0, 'separate bet')}.`}
         </Text>
-        {ideal && Object.keys(ideal.skip_reasons).length > 0 && (
+        {isEvaluate && main && ideal && (
+          <Text type="supporting" color="secondary">
+            Copying at the leader's exact price would have made {signedUsd(ideal.total_pnl)}
+            {diff <= 0
+              ? `; the delay and worse prices cost ${usd(-diff, 2)}.`
+              : `; the late copy came out ${usd(diff, 2)} ahead, which is noise.`}
+          </Text>
+        )}
+        {!isEvaluate && ideal && Object.keys(ideal.skip_reasons).length > 0 && (
           <Text type="supporting" color="secondary">
             Not copied: {reasons(ideal)}.
           </Text>
@@ -125,17 +167,18 @@ function BacktestResultView({result}: {result: BacktestResult}) {
 
 /** Backtest panel section: run a backtest for this wallet and show its result. */
 export function BacktestSection({wallet}: {wallet: string}) {
+  const [mode, setMode] = useState<BacktestMode>('evaluate');
   const [state, setState] = useState<BacktestState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setState(await api.backtest(wallet));
+      setState(await api.backtest(wallet, mode));
       setError(null);
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [wallet]);
+  }, [wallet, mode]);
 
   useEffect(() => {
     setState(null);
@@ -153,7 +196,7 @@ export function BacktestSection({wallet}: {wallet: string}) {
 
   async function start() {
     try {
-      setState(await api.startBacktest(wallet));
+      setState(await api.startBacktest(wallet, mode));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -175,11 +218,16 @@ export function BacktestSection({wallet}: {wallet: string}) {
           />
         )}
       </HStack>
+      <SegmentedControl label="Backtest mode" value={mode} onChange={v => setMode(v as BacktestMode)} layout="fill" size="sm">
+        <SegmentedControlItem value="evaluate" label="Evaluate wallet" />
+        <SegmentedControlItem value="rules" label="With my rules" />
+      </SegmentedControl>
       {!result && !isRunning && (
         <Text color="secondary">
-          Replays this wallet's real trades from the last 30 days as if you had copied them with
-          your current rules, priced from the trades that actually happened afterwards, with fees.
-          Takes about a minute.
+          {mode === 'evaluate'
+            ? 'Bets a fixed $20 on every market this wallet entered in the last 30 days, ignoring your risk limits, to judge the wallet on as many separate bets as possible.'
+            : 'Replays the last 30 days as your bot would have copied them, with your current rules.'}{' '}
+          Copies are priced from the trades that actually happened afterwards, with fees.
         </Text>
       )}
       {isRunning && state && (

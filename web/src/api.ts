@@ -132,7 +132,15 @@ export interface BacktestRun {
   open_positions: number;
   unpriced_open: number;
   buy_slippage_c: number | null;
+  // Per bet: a bet is the whole position in one market outcome.
+  bets: number;
+  bets_closed: number;
+  bet_wins: number;
+  mean_bet_return: number | null;
+  bet_return_ci95: [number, number] | null;
 }
+
+export type BacktestMode = 'evaluate' | 'rules';
 
 export interface BacktestResult {
   wallet: string;
@@ -149,9 +157,11 @@ export interface BacktestResult {
   caveats: string[];
   notes: string[];
   generated_at: number;
+  mode: BacktestMode;
 }
 
 export interface BacktestState {
+  mode: BacktestMode;
   status: 'idle' | 'running' | 'done' | 'error';
   stage: string | null;
   done: number;
@@ -194,8 +204,10 @@ export const api = {
   following: () => request<{rows: FollowingRow[]}>('/api/following'),
   report: () => request<Report>('/api/report'),
   status: () => request<Status>('/api/status'),
-  backtest: (address: string) => request<BacktestState>(`/api/backtest/${address}`),
-  startBacktest: (address: string) => request<BacktestState>(`/api/backtest/${address}`, {}),
+  backtest: (address: string, mode: BacktestMode) =>
+    request<BacktestState>(`/api/backtest/${address}?mode=${mode}`),
+  startBacktest: (address: string, mode: BacktestMode) =>
+    request<BacktestState>(`/api/backtest/${address}?mode=${mode}`, {}),
 };
 
 export const isAddress = (value: string) => /^0x[0-9a-fA-F]{40}$/.test(value.trim());
