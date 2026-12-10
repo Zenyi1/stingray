@@ -52,8 +52,9 @@ async def run(cfg: Config, duration_s: float | None = None) -> None:
                 log.error("web UI not started: host %s is reachable from outside, so set "
                           "STINGRAY_UI_PASSWORD (or ui.password)", cfg.ui.host)
             else:
-                async def backtest(address: str, progress) -> object:  # type: ignore[no-untyped-def]
-                    return await run_backtest(address, cfg, client, rpc, store, markets, progress)
+                async def backtest(address: str, progress, evaluate: bool) -> object:  # type: ignore[no-untyped-def]
+                    return await run_backtest(address, cfg, client, rpc, store, markets, progress,
+                                              evaluate=evaluate)
 
                 web_app = WebApp(cfg, store, scanner, on_leaders_changed=watcher.refresh_leaders,
                                  status=status, backtest=backtest)

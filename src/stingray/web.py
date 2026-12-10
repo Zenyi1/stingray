@@ -34,8 +34,9 @@ in the <code>web/</code> folder, then reload. The JSON API is available under <c
 BOARD_TTL_S = 300
 
 
-# Runs a backtest for a wallet, reporting (stage, done, total) as it goes.
-BacktestRunner = Callable[[str, Callable[[str, int, int], None]], Awaitable[Any]]
+# Runs a backtest for (wallet, evaluate?), reporting (stage, done, total) as it goes.
+BacktestRunner = Callable[[str, Callable[[str, int, int], None], bool], Awaitable[Any]]
+BACKTEST_MODES = ("rules", "evaluate")
 
 
 def is_loopback(host: str) -> bool:
@@ -84,8 +85,8 @@ class WebApp:
         self.backtest_runner = backtest
         self._boards: dict[str, tuple[float, list[Any]]] = {}
         self._jobs: dict[str, asyncio.Task[Any]] = {}
-        # Backtests in progress or just finished, per wallet (results live in the store).
-        self._backtests: dict[str, dict[str, Any]] = {}
+        # Backtests in progress or just finished, per (wallet, mode); results live in the store.
+        self._backtests: dict[tuple[str, str], dict[str, Any]] = {}
         self._backtest_slots = asyncio.Semaphore(2)  # don't hammer the free RPC
 
     # ------------------------------------------------------------ plumbing
@@ -276,35 +277,41 @@ class WebApp:
 
     # ------------------------------------------------------------ backtests
 
-    def _backtest_state(self, address: str) -> dict[str, Any]:
+    def _backtest_state(self, address: str, mode: str) -> dict[str, Any]:
         from .backtest_data import load
 
-        job = self._backtests.get(address, {})
+        job = self._backtests.get((address, mode), {})
         return dict(
+            mode=mode,
             status=job.get("status", "idle"),
             stage=job.get("stage"),
             done=job.get("done", 0),
             total=job.get("total", 0),
             error=job.get("error"),
-            result=load(self.store, address),
+            result=load(self.store, address, mode),
         )
 
-    async def get_backtest(self, request: web.Request) -> web.Response:
+    def _backtest_args(self, request: web.Request) -> tuple[str, str]:
         address = request.match_info["address"].lower()
         if not ADDRESS.match(address):
             raise web.HTTPBadRequest(text="not a 0x wallet address")
-        return web.json_response(self._backtest_state(address))
+        mode = request.query.get("mode", "rules")
+        if mode not in BACKTEST_MODES:
+            raise web.HTTPBadRequest(text="mode must be rules or evaluate")
+        return address, mode
+
+    async def get_backtest(self, request: web.Request) -> web.Response:
+        address, mode = self._backtest_args(request)
+        return web.json_response(self._backtest_state(address, mode))
 
     async def start_backtest(self, request: web.Request) -> web.Response:
-        address = request.match_info["address"].lower()
-        if not ADDRESS.match(address):
-            raise web.HTTPBadRequest(text="not a 0x wallet address")
+        address, mode = self._backtest_args(request)
         if self.backtest_runner is None:
             raise web.HTTPServiceUnavailable(text="backtesting isn't available here")
-        if self._backtests.get(address, {}).get("status") == "running":
-            return web.json_response(self._backtest_state(address))
+        if self._backtests.get((address, mode), {}).get("status") == "running":
+            return web.json_response(self._backtest_state(address, mode))
         job: dict[str, Any] = dict(status="running", stage="Waiting for a free slot", done=0, total=0)
-        self._backtests[address] = job
+        self._backtests[(address, mode)] = job
         runner = self.backtest_runner
 
         def progress(stage: str, done: int, total: int) -> None:
@@ -313,14 +320,14 @@ class WebApp:
         async def work() -> None:
             try:
                 async with self._backtest_slots:
-                    await runner(address, progress)
+                    await runner(address, progress, mode == "evaluate")
                 job.update(status="done", stage=None)
             except Exception as exc:
                 log.exception("backtest failed for %s", address)
                 job.update(status="error", error=str(exc) or type(exc).__name__)
 
-        job["task"] = asyncio.create_task(work(), name=f"backtest-{address}")
-        return web.json_response(self._backtest_state(address))
+        job["task"] = asyncio.create_task(work(), name=f"backtest-{mode}-{address}")
+        return web.json_response(self._backtest_state(address, mode))
 
     async def get_status(self, request: web.Request) -> web.Response:
         return web.json_response(self.status())

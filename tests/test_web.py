@@ -158,7 +158,7 @@ async def test_backtest_runs_in_background_and_stores_result(env):
     from stingray.backtest import BacktestResult, RunResult
     from stingray.backtest_data import save
 
-    async def runner(address, progress):
+    async def runner(address, progress, evaluate):
         progress("Reading trades on Polygon", 1, 2)
         await asyncio.sleep(0.05)
         save(env.store, BacktestResult(wallet=address, days=30, start_ts=0, end_ts=1, leader_buys=3,
@@ -181,7 +181,7 @@ async def test_backtest_runs_in_background_and_stores_result(env):
 
 
 async def test_backtest_error_is_reported(env):
-    async def runner(address, progress):
+    async def runner(address, progress, evaluate):
         raise RuntimeError("rpc down")
 
     import asyncio
@@ -198,3 +198,32 @@ async def test_backtest_error_is_reported(env):
 
 async def test_backtest_rejects_bad_address(env):
     assert (await env.client.post("/api/backtest/0x12")).status == 400
+
+
+
+async def test_backtest_modes_are_kept_apart(env):
+    import asyncio
+
+    from stingray.backtest import BacktestResult
+    from stingray.backtest_data import save
+
+    seen = []
+
+    async def runner(address, progress, evaluate):
+        seen.append(evaluate)
+        save(env.store, BacktestResult(wallet=address, days=30, start_ts=0, end_ts=1, leader_buys=1,
+                                       leader_sells=0, leader_merges=0, leader_buy_usdc=1.0,
+                                       truncated=False, first_event_ts=0, runs=[], caveats=[],
+                                       generated_at=1.0, mode="evaluate" if evaluate else "rules"))
+
+    env.app.backtest_runner = runner
+    await env.client.post(f"/api/backtest/{A}?mode=evaluate")
+    for _ in range(50):
+        state = await (await env.client.get(f"/api/backtest/{A}?mode=evaluate")).json()
+        if state["status"] == "done":
+            break
+        await asyncio.sleep(0.02)
+    assert seen == [True] and state["result"]["mode"] == "evaluate"
+    rules = await (await env.client.get(f"/api/backtest/{A}?mode=rules")).json()
+    assert rules["status"] == "idle" and rules["result"] is None
+    assert (await env.client.get(f"/api/backtest/{A}?mode=other")).status == 400
