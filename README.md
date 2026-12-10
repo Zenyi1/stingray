@@ -100,7 +100,7 @@ edit it. Every key is documented there.
 | `stingray init` | Create the database and the two $1,000 paper accounts (`run` also does this) |
 | `stingray leaders scan [--window W] [--top N] [--save K]` | Label leaderboard wallets in the terminal; optionally follow the best K copyable ones |
 | `stingray leaders list` / `add ADDR [--label L]` / `remove` / `enable` / `disable` | Manage followed wallets. Changes are picked up by a running bot within 30 s |
-| `stingray backtest ADDR [--days N] [--latency 2,10,30] [--json]` | Replay a wallet's past trades as if copied |
+| `stingray backtest ADDR [--evaluate] [--days N] [--latency 2,10,30] [--json]` | Replay a wallet's past trades as if copied; `--evaluate` judges the wallet with one bet per market, no caps |
 | `stingray report [--json]` | PnL per book and leader, latency, slippage, skip reasons, open positions |
 
 ## Web UI
@@ -158,6 +158,25 @@ How it prices copies, and why you can trust the direction of the result:
 - **Fees**: every copy pays the market's taker fee.
 - **Fair comparison**: every copier attempts exactly the same trades, so
   "cost of copying" is purely delay and worse prices.
+
+**Two modes.** *Evaluate wallet* (the panel's default, or `--evaluate`)
+judges the wallet itself: a fixed $20 bet on every market it entered,
+ignoring your risk limits. Its later buys in the same market count as the
+same bet, so a wallet buying one game in 20 chunks is one bet, not 20.
+*With my rules* replays what your bot would actually have done.
+
+**Is it skill or luck?** Each backtest reports bets (one per market
+outcome), how many won, the average return per bet, and a 95% range for
+that average. If the range spans zero, the result can't be told apart
+from luck, whatever the total profit says. Ten bets almost never settle
+it; it takes dozens.
+
+**Leaderboard profit isn't recent skill.** Polymarket credits profit when
+a market resolves, so a wallet's "this month" profit can come from bets
+placed months ago. A backtest only replays bets placed in its window,
+which is what a copier could actually have followed. Example: a wallet up
+over $1M on the monthly board lost money on the 25 markets it entered in
+those 30 days.
 
 Read the result with its caveats (shown with every report): today's fee
 schedules are applied to past trades, large sizes would move prices, and a
