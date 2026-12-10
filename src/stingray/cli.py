@@ -120,7 +120,9 @@ def format_backtest(r: dict) -> str:  # type: ignore[type-arg]
     out = [
         f"Backtest {r['wallet']}  last {r['days']} days ({day(r['start_ts'])} to {day(r['end_ts'])})",
         f"Leader: {r['leader_buys']} buys (${r['leader_buy_usdc']:,.0f}), {r['leader_sells']} sells, "
-        f"{r['leader_merges']} merges",
+        f"{r['leader_merges']} merges"
+        + (f"  [newest trades only, from {day(r['first_event_ts'])}]"
+           if r.get("truncated") and r.get("first_event_ts") else ""),
         "",
         f"{'copier':<9}{'copied':>7}{'partial':>8}{'skipped':>8}{'exits':>6}{'invested':>10}"
         f"{'fees':>8}{'realized':>10}{'unreal.':>9}{'total':>10}{'per $':>8}{'peak cap':>10}{'ROI':>8}"

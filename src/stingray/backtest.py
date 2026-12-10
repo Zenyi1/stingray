@@ -163,6 +163,9 @@ class BacktestResult:
     leader_merges: int
     leader_buy_usdc: float
     truncated: bool
+    # Earliest leader event replayed. Equals start_ts unless the trade cap cut
+    # the window short (a bot's newest 400 trades can span only hours).
+    first_event_ts: int | None
     runs: list[RunResult]
     caveats: list[str]
     generated_at: float

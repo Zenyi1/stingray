@@ -268,7 +268,8 @@ def summarize(wallet: str, cfg: Config, inputs: Inputs) -> BacktestResult:
         wallet=wallet.lower(), days=bt.days, start_ts=inputs.start_ts, end_ts=inputs.end_ts,
         leader_buys=len(buys), leader_sells=len(trades) - len(buys),
         leader_merges=sum(1 for e in inputs.events if e.kind == "MERGE"),
-        leader_buy_usdc=sum(e.usdc for e in buys), truncated=inputs.truncated, runs=runs,
+        leader_buy_usdc=sum(e.usdc for e in buys), truncated=inputs.truncated,
+        first_event_ts=min((e.ts for e in inputs.events), default=None), runs=runs,
         caveats=list(CAVEATS), generated_at=time.time(), notes=inputs.notes,
     )
 

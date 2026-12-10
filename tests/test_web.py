@@ -163,7 +163,8 @@ async def test_backtest_runs_in_background_and_stores_result(env):
         await asyncio.sleep(0.05)
         save(env.store, BacktestResult(wallet=address, days=30, start_ts=0, end_ts=1, leader_buys=3,
                                        leader_sells=0, leader_merges=0, leader_buy_usdc=100.0,
-                                       truncated=False, runs=[RunResult("shadow", None)],
+                                       truncated=False, first_event_ts=0,
+                                       runs=[RunResult("shadow", None)],
                                        caveats=["c"], generated_at=1.0))
 
     env.app.backtest_runner = runner
